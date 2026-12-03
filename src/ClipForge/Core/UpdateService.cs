@@ -114,7 +114,7 @@ public static class UpdateService
 
     public static void LaunchInstallerAndExit(string installerPath)
     {
-        string installDir = AppPaths.RootDir;
+        string installDir = AppPaths.RootDir.Trim().Trim('"').TrimEnd('\\', '/');
         Process.Start(new ProcessStartInfo(installerPath)
         {
             UseShellExecute = true,

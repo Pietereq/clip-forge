@@ -14,7 +14,7 @@ public partial class App : System.Windows.Application
         for (int i = 0; i < e.Args.Length; i++)
         {
             if (string.Equals(e.Args[i], "--update", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
-                updateDir = e.Args[i + 1];
+                updateDir = e.Args[i + 1].Trim().Trim('"').TrimEnd('\\', '/');
             else if (string.Equals(e.Args[i], "--uninstall", StringComparison.OrdinalIgnoreCase))
                 uninstallMode = true;
         }

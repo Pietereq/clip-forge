@@ -30,9 +30,10 @@ public partial class InstallerWindow : Window
         };
 
         string defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipForge");
-        PathBox.Text = string.IsNullOrWhiteSpace(updateDir) ? defaultDir : updateDir;
+        string cleanUpdate = (updateDir ?? "").Trim().Trim('"').TrimEnd('\\', '/');
+        PathBox.Text = string.IsNullOrWhiteSpace(cleanUpdate) ? defaultDir : cleanUpdate;
 
-        if (!string.IsNullOrWhiteSpace(updateDir))
+        if (!string.IsNullOrWhiteSpace(cleanUpdate))
         {
             _isUpdate = true;
             SubtitleText.Text = "Aktualizacja istniejącej instalacji Clip Forge do wersji v2.1.1";
@@ -66,7 +67,7 @@ public partial class InstallerWindow : Window
         PathBox.IsEnabled = false;
         ProgressPanel.Visibility = Visibility.Visible;
 
-        string targetDir = PathBox.Text.Trim();
+        string targetDir = PathBox.Text.Trim().Trim('"').TrimEnd('\\', '/');
         bool desktop = ChkDesktop.IsChecked == true;
         bool startMenu = ChkStartMenu.IsChecked == true;
         bool autostart = ChkAutostart.IsChecked == true;
@@ -116,6 +117,7 @@ public static class InstallerLogic
 
     public static void Install(string targetDir, bool createDesktop, bool createStartMenu, bool autostart, Action<double, string> onProgress)
     {
+        targetDir = targetDir.Trim().Trim('"').TrimEnd('\\', '/');
         onProgress(5, "Zamykanie aktywnych instancji Clip Forge...");
         foreach (var p in Process.GetProcessesByName("ClipForge"))
         {
