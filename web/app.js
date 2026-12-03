@@ -58,28 +58,39 @@
 
   const $ = (id) => document.getElementById(id);
 
-  // ==================== THEME & WINDHAWK SYNC ====================
-  function hexToRgb(hex) {
+  // ==================== THEME, CONTRAST & WINDHAWK SYNC ====================
+  function hexToRgbParts(hex) {
     const c = (hex || "").replace("#", "");
-    if (c.length !== 6) return "20, 184, 166";
+    if (c.length !== 6) return [228, 228, 231];
     const r = parseInt(c.slice(0, 2), 16);
     const g = parseInt(c.slice(2, 4), 16);
     const b = parseInt(c.slice(4, 6), 16);
-    if ([r, g, b].some(Number.isNaN)) return "20, 184, 166";
-    return `${r}, ${g}, ${b}`;
+    if ([r, g, b].some(Number.isNaN)) return [228, 228, 231];
+    return [r, g, b];
+  }
+
+  function contrastOnHex(hex) {
+    const [r, g, b] = hexToRgbParts(hex);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum > 0.62 ? "#09090b" : "#ffffff";
   }
 
   function applyTheme(preset, accentHex) {
     if (preset) {
-      state.themePreset = preset;
-      document.documentElement.setAttribute("data-theme", preset);
+      // Map legacy theme ids gracefully
+      const legacyMap = { obsidian: "resolve", steel: "resolve", carbon: "oled", midnight: "linear", graphite: "ableton" };
+      const mapped = legacyMap[preset] || preset;
+      state.themePreset = mapped;
+      document.documentElement.setAttribute("data-theme", mapped);
       document.querySelectorAll("#themePresetGrid .theme-card").forEach((c) => {
-        c.classList.toggle("active", c.dataset.themeId === preset);
+        c.classList.toggle("active", c.dataset.themeId === mapped);
       });
     }
     if (accentHex) {
+      const [r, g, b] = hexToRgbParts(accentHex);
       document.documentElement.style.setProperty("--accent", accentHex);
-      document.documentElement.style.setProperty("--accent-rgb", hexToRgb(accentHex));
+      document.documentElement.style.setProperty("--accent-rgb", `${r}, ${g}, ${b}`);
+      document.documentElement.style.setProperty("--on-accent", contrastOnHex(accentHex));
       const sw = $("cfgAccentSwatch");
       const hx = $("cfgAccentHex");
       if (sw) sw.style.background = accentHex;
@@ -87,7 +98,7 @@
     }
   }
 
-  function applyUiPrefs(density, corners, scale) {
+  function applyUiPrefs(density, corners, scale, surface, compactSidebar) {
     if (density) {
       document.documentElement.setAttribute("data-density", density);
       document.querySelectorAll("#cfgDensityBtns .seg-opt").forEach((b) => b.classList.toggle("active", b.dataset.v === density));
@@ -96,9 +107,29 @@
       document.documentElement.setAttribute("data-corners", corners);
       document.querySelectorAll("#cfgCornersBtns .seg-opt").forEach((b) => b.classList.toggle("active", b.dataset.v === corners));
     }
+    if (surface) {
+      document.documentElement.setAttribute("data-surface", surface);
+      document.querySelectorAll("#cfgSurfaceBtns .seg-opt").forEach((b) => b.classList.toggle("active", b.dataset.v === surface));
+    }
     if (scale) {
       document.documentElement.style.zoom = `${scale}%`;
       document.querySelectorAll("#cfgScaleBtns .seg-opt").forEach((b) => b.classList.toggle("active", Number(b.dataset.v) === Number(scale)));
+    }
+    if (typeof compactSidebar === "boolean") {
+      document.documentElement.setAttribute("data-sidebar", compactSidebar ? "compact" : "normal");
+      if ($("cfgCompactSidebar")) $("cfgCompactSidebar").checked = compactSidebar;
+    }
+  }
+
+  function updateAccentSwatchUI(accentMode, customHex) {
+    document.querySelectorAll("#accentSwatches [data-accent]").forEach((el) => {
+      const val = el.dataset.accent;
+      const active = (accentMode !== "custom" && val === "theme") ||
+        (accentMode === "custom" && val.toLowerCase() === (customHex || "").toLowerCase());
+      el.classList.toggle("active", active);
+    });
+    if ($("cfgCustomAccent") && customHex && customHex.startsWith("#")) {
+      $("cfgCustomAccent").value = customHex;
     }
   }
 
@@ -269,9 +300,10 @@
     try {
       const s = await api("/api/status");
       state.status = s;
-      applyTheme(s.theme_preset || "obsidian", s.accent_color);
-      applyUiPrefs(s.ui_density || "standard", s.ui_corners || "sharp", s.ui_scale || 100);
-      if ($("cfgAppVersion")) $("cfgAppVersion").textContent = `v${s.app_version || "2.0.0"}`;
+      applyTheme(s.theme_preset || "resolve", s.accent_color);
+      applyUiPrefs(s.ui_density || "standard", s.ui_corners || "sharp", s.ui_scale || 100, s.ui_surface || "flat", Boolean(s.sidebar_compact));
+      updateAccentSwatchUI(s.accent_mode || "theme", s.accent_fallback);
+      if ($("cfgAppVersion")) $("cfgAppVersion").textContent = `v${s.app_version || "2.1.0"}`;
       if ($("cfgUpdateRepo")) $("cfgUpdateRepo").textContent = `github.com/${s.github_repo || "Pietereq/clip-forge"}`;
       if (s.update_info) renderUpdateInfo(s.update_info);
       $("accentSubLabel").textContent = s.sync_windhawk_accent && s.windhawk_color ? "Dynamic Island Sync" : (s.nvenc_available ? "RTX NVENC" : "FFmpeg Studio");
@@ -1606,17 +1638,45 @@
     const c = e.target.closest(".theme-card");
     if (c) updateConfig({ theme_preset: c.dataset.themeId });
   });
+  $("accentSwatches")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-accent]");
+    if (!b) return;
+    const val = b.dataset.accent;
+    if (val === "theme") {
+      updateAccentSwatchUI("theme", null);
+      updateConfig({ accent_mode: "theme", sync_windhawk_accent: false });
+    } else {
+      updateAccentSwatchUI("custom", val);
+      updateConfig({ accent_mode: "custom", accent_fallback: val, sync_windhawk_accent: false });
+    }
+  });
+  $("cfgCustomAccent")?.addEventListener("input", (e) => {
+    const hex = e.target.value;
+    applyTheme(null, hex);
+    updateAccentSwatchUI("custom", hex);
+  });
+  $("cfgCustomAccent")?.addEventListener("change", (e) => {
+    updateConfig({ accent_mode: "custom", accent_fallback: e.target.value, sync_windhawk_accent: false });
+  });
+  $("cfgSurfaceBtns")?.addEventListener("click", (e) => {
+    const b = e.target.closest(".seg-opt");
+    if (b) { applyUiPrefs(null, null, null, b.dataset.v, null); updateConfig({ ui_surface: b.dataset.v }); }
+  });
   $("cfgDensityBtns")?.addEventListener("click", (e) => {
     const b = e.target.closest(".seg-opt");
-    if (b) { applyUiPrefs(b.dataset.v, null, null); updateConfig({ ui_density: b.dataset.v }); }
+    if (b) { applyUiPrefs(b.dataset.v, null, null, null, null); updateConfig({ ui_density: b.dataset.v }); }
   });
   $("cfgCornersBtns")?.addEventListener("click", (e) => {
     const b = e.target.closest(".seg-opt");
-    if (b) { applyUiPrefs(null, b.dataset.v, null); updateConfig({ ui_corners: b.dataset.v }); }
+    if (b) { applyUiPrefs(null, b.dataset.v, null, null, null); updateConfig({ ui_corners: b.dataset.v }); }
   });
   $("cfgScaleBtns")?.addEventListener("click", (e) => {
     const b = e.target.closest(".seg-opt");
-    if (b) { const sc = parseInt(b.dataset.v, 10); applyUiPrefs(null, null, sc); updateConfig({ ui_scale: sc }); }
+    if (b) { const sc = parseInt(b.dataset.v, 10); applyUiPrefs(null, null, sc, null, null); updateConfig({ ui_scale: sc }); }
+  });
+  $("cfgCompactSidebar")?.addEventListener("change", (e) => {
+    applyUiPrefs(null, null, null, null, e.target.checked);
+    updateConfig({ sidebar_compact: e.target.checked });
   });
 
   $("btnCheckUpdates")?.addEventListener("click", async () => {

@@ -93,13 +93,19 @@ public sealed class LocalServer : IDisposable
     {
         string? wh = WindhawkThemeWatcher.ReadLiveArtColor();
         if (cfg.SyncWindhawkAccent && !string.IsNullOrEmpty(wh)) return wh;
+        if (cfg.AccentMode == "custom" && !string.IsNullOrWhiteSpace(cfg.AccentFallback))
+            return cfg.AccentFallback;
         return cfg.ThemePreset switch
         {
-            "carbon" => "#e2e8f0",
-            "midnight" => "#6366f1",
-            "graphite" => "#f59e0b",
-            "steel" => "#38bdf8",
-            _ => "#14b8a6"
+            "resolve" => "#e4e4e7",
+            "linear" => "#a1a1aa",
+            "oled" => "#f4f4f5",
+            "ableton" => "#f59e0b",
+            "nord" => "#88c0d0",
+            "catppuccin" => "#b4befe",
+            "crimson" => "#e11d48",
+            "light" => "#2563eb",
+            _ => "#e4e4e7"
         };
     }
 
@@ -198,7 +204,11 @@ public sealed class LocalServer : IDisposable
                     theme_preset = cfg.ThemePreset,
                     ui_density = cfg.UiDensity,
                     ui_corners = cfg.UiCorners,
+                    ui_surface = cfg.UiSurface,
                     ui_scale = cfg.UiScale,
+                    sidebar_compact = cfg.SidebarCompact,
+                    accent_mode = cfg.AccentMode,
+                    accent_fallback = cfg.AccentFallback,
                     app_version = UpdateService.CurrentVersion,
                     github_repo = UpdateService.GitHubRepo,
                     update_info = UpdateService.LastResult,
@@ -228,7 +238,11 @@ public sealed class LocalServer : IDisposable
                 if (root.TryGetProperty("theme_preset", out var v4) && v4.GetString() is string tp) cfg.ThemePreset = tp;
                 if (root.TryGetProperty("ui_density", out var v4b) && v4b.GetString() is string ud) cfg.UiDensity = ud;
                 if (root.TryGetProperty("ui_corners", out var v4c) && v4c.GetString() is string uc) cfg.UiCorners = uc;
+                if (root.TryGetProperty("ui_surface", out var v4s) && v4s.GetString() is string us) cfg.UiSurface = us;
                 if (root.TryGetProperty("ui_scale", out var v4d) && v4d.ValueKind == JsonValueKind.Number) cfg.UiScale = Math.Clamp(v4d.GetInt32(), 85, 115);
+                if (root.TryGetProperty("sidebar_compact", out var v4sc)) cfg.SidebarCompact = v4sc.GetBoolean();
+                if (root.TryGetProperty("accent_mode", out var v4am) && v4am.GetString() is string am) cfg.AccentMode = am;
+                if (root.TryGetProperty("accent_fallback", out var v4af) && v4af.GetString() is string af) cfg.AccentFallback = af;
                 if (root.TryGetProperty("sync_windhawk_accent", out var v5)) cfg.SyncWindhawkAccent = v5.GetBoolean();
                 if (root.TryGetProperty("recorder", out var vRec) && vRec.ValueKind == JsonValueKind.Object)
                 {

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pl" data-theme="obsidian">
+<html lang="pl" data-theme="resolve" data-surface="flat" data-corners="sharp" data-density="standard">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -590,50 +590,94 @@
       </div>
       <div class="modal-body">
         <div class="settings-section">
-          <div class="section-cap">Motyw i wygląd Pro</div>
-          <div class="theme-grid theme-grid-5" id="themePresetGrid">
-            <button class="theme-card active" data-theme-id="obsidian" type="button">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#111318 55%,#14b8a6 55%)"></span>
-              <strong>Obsidian</strong>
-              <small>Slate / Teal</small>
+          <div class="section-cap">Motywy studyjne (8 wariantów)</div>
+          <div class="theme-grid-pro" id="themePresetGrid">
+            <button class="theme-card active" data-theme-id="resolve" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#141416;--p-sb:#1b1b1e;--p-ac:#e4e4e7"><i></i><b></b></span>
+              <strong>DaVinci Studio</strong>
+              <small>Neutralny NLE</small>
             </button>
-            <button class="theme-card" data-theme-id="steel" type="button">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#181a1f 55%,#38bdf8 55%)"></span>
-              <strong>Steel NLE</strong>
-              <small>Neutral Pro</small>
+            <button class="theme-card" data-theme-id="linear" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#0b0c0e;--p-sb:#111215;--p-ac:#a1a1aa"><i></i><b></b></span>
+              <strong>Linear Dark</strong>
+              <small>Zinc / Mono</small>
             </button>
-            <button class="theme-card" data-theme-id="carbon" type="button">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#08090c 55%,#e2e8f0 55%)"></span>
-              <strong>Carbon</strong>
-              <small>OLED Mono</small>
+            <button class="theme-card" data-theme-id="oled" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#000000;--p-sb:#0a0a0b;--p-ac:#f4f4f5"><i></i><b></b></span>
+              <strong>Pitch OLED</strong>
+              <small>Czysta czerń</small>
             </button>
-            <button class="theme-card" data-theme-id="midnight" type="button">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#0d111a 55%,#6366f1 55%)"></span>
-              <strong>Midnight</strong>
-              <small>Navy / Indigo</small>
+            <button class="theme-card" data-theme-id="ableton" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#1e1e1e;--p-sb:#252525;--p-ac:#f59e0b"><i></i><b></b></span>
+              <strong>Studio Graphite</strong>
+              <small>Matowy grafit</small>
             </button>
-            <button class="theme-card" data-theme-id="graphite" type="button">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#141312 55%,#f59e0b 55%)"></span>
-              <strong>Graphite</strong>
-              <small>Matte Amber</small>
+            <button class="theme-card" data-theme-id="nord" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#242933;--p-sb:#2e3440;--p-ac:#88c0d0"><i></i><b></b></span>
+              <strong>Nord Frost</strong>
+              <small>Arktyczny łupkowy</small>
+            </button>
+            <button class="theme-card" data-theme-id="catppuccin" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#181825;--p-sb:#1e1e2e;--p-ac:#b4befe"><i></i><b></b></span>
+              <strong>Mocha Craft</strong>
+              <small>Głębokie espresso</small>
+            </button>
+            <button class="theme-card" data-theme-id="crimson" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#0d0d0f;--p-sb:#141417;--p-ac:#e11d48"><i></i><b></b></span>
+              <strong>Pro Crimson</strong>
+              <small>Obsydian / Karmazyn</small>
+            </button>
+            <button class="theme-card" data-theme-id="light" type="button">
+              <span class="mini-ui-preview" style="--p-bg:#f4f5f7;--p-sb:#ffffff;--p-ac:#2563eb"><i></i><b></b></span>
+              <strong>Daylight Studio</strong>
+              <small>Jasny kontrast</small>
             </button>
           </div>
 
-          <div class="pro-ui-grid">
+          <!-- Independent Accent Color Bar -->
+          <div class="accent-bar-wrap">
+            <div class="label-between" style="margin-bottom:6px;">
+              <label class="tiny-label" style="font-weight:600;color:var(--text-2);">Kolor akcentu</label>
+              <code id="cfgAccentHex">#E4E4E7</code>
+            </div>
+            <div class="accent-swatches" id="accentSwatches">
+              <button class="swatch-btn active" data-accent="theme" title="Domyślny z motywu" type="button">Auto</button>
+              <button class="swatch-dot" data-accent="#e4e4e7" style="--sw:#e4e4e7" title="Monochromatyczny" type="button"></button>
+              <button class="swatch-dot" data-accent="#3b82f6" style="--sw:#3b82f6" title="Studio Blue" type="button"></button>
+              <button class="swatch-dot" data-accent="#f59e0b" style="--sw:#f59e0b" title="Amber Pro" type="button"></button>
+              <button class="swatch-dot" data-accent="#e11d48" style="--sw:#e11d48" title="Crimson" type="button"></button>
+              <button class="swatch-dot" data-accent="#10b981" style="--sw:#10b981" title="Emerald" type="button"></button>
+              <button class="swatch-dot" data-accent="#8b5cf6" style="--sw:#8b5cf6" title="Violet" type="button"></button>
+              <label class="swatch-custom" title="Własny kolor akcentu">
+                <input type="color" id="cfgCustomAccent" value="#3b82f6" />
+                <span>Własny</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="pro-ui-grid-4">
+            <div class="field-grp">
+              <label>Powierzchnia</label>
+              <div class="segmented-3" id="cfgSurfaceBtns">
+                <button class="seg-opt active" data-v="flat" type="button">Flat</button>
+                <button class="seg-opt" data-v="elevated" type="button">Głębia</button>
+                <button class="seg-opt" data-v="contrast" type="button">Kontrast</button>
+              </div>
+            </div>
             <div class="field-grp">
               <label>Gęstość kart</label>
               <div class="segmented-3" id="cfgDensityBtns">
-                <button class="seg-opt" data-v="compact" type="button">Kompakt</button>
-                <button class="seg-opt active" data-v="standard" type="button">Standard</button>
+                <button class="seg-opt" data-v="compact" type="button">Małe</button>
+                <button class="seg-opt active" data-v="standard" type="button">Średnie</button>
                 <button class="seg-opt" data-v="large" type="button">Duże</button>
               </div>
             </div>
             <div class="field-grp">
               <label>Krawędzie</label>
               <div class="segmented-3" id="cfgCornersBtns">
-                <button class="seg-opt active" data-v="sharp" type="button">Ostry Pro</button>
-                <button class="seg-opt" data-v="standard" type="button">Standard</button>
-                <button class="seg-opt" data-v="soft" type="button">Miękki</button>
+                <button class="seg-opt active" data-v="sharp" type="button">Ostre</button>
+                <button class="seg-opt" data-v="standard" type="button">Średnie</button>
+                <button class="seg-opt" data-v="soft" type="button">Miękkie</button>
               </div>
             </div>
             <div class="field-grp">
@@ -646,13 +690,18 @@
             </div>
           </div>
 
+          <label class="switch-row" style="margin-bottom:10px;">
+            <input type="checkbox" id="cfgCompactSidebar" />
+            <span class="switch-ui"></span>
+            <span>Węższy pasek boczny (więcej miejsca na podgląd klipów)</span>
+          </label>
+
           <div class="settings-toggles">
             <label class="switch-row">
-              <input type="checkbox" id="cfgSyncWindhawk" checked />
+              <input type="checkbox" id="cfgSyncWindhawk" />
               <span class="switch-ui"></span>
               <span>Synchronizuj akcent z Windhawk Dynamic Island (<code>liveArtColor</code>)</span>
               <span class="accent-dot-preview" id="cfgAccentSwatch"></span>
-              <code id="cfgAccentHex">#14b8a6</code>
             </label>
 
             <div class="label-between">

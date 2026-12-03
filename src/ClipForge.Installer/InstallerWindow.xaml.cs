@@ -35,7 +35,7 @@ public partial class InstallerWindow : Window
         if (!string.IsNullOrWhiteSpace(updateDir))
         {
             _isUpdate = true;
-            SubtitleText.Text = "Aktualizacja istniejącej instalacji Clip Forge do wersji v2.0.0";
+            SubtitleText.Text = "Aktualizacja istniejącej instalacji Clip Forge do wersji v2.1.0";
             InstallBtn.Content = "Zaktualizuj teraz";
             Loaded += (_, _) => StartInstall();
         }
@@ -210,7 +210,7 @@ public static class InstallerLogic
         {
             using var key = Registry.CurrentUser.CreateSubKey(UninstallRegPath);
             key.SetValue("DisplayName", "Clip Forge");
-            key.SetValue("DisplayVersion", "2.0.0");
+            key.SetValue("DisplayVersion", "2.1.0");
             key.SetValue("Publisher", "Pietereq");
             key.SetValue("InstallLocation", installDir);
             key.SetValue("DisplayIcon", $"{appExe},0");

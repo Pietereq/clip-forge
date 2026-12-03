@@ -34,12 +34,15 @@ public sealed class AppConfig
     [JsonPropertyName("clip_sound_enabled")] public bool ClipSoundEnabled { get; set; } = true;
     [JsonPropertyName("start_with_windows")] public bool StartWithWindows { get; set; } = false;
     [JsonPropertyName("start_minimized_replay")] public bool StartMinimizedReplay { get; set; } = true;
-    [JsonPropertyName("theme_preset")] public string ThemePreset { get; set; } = "obsidian";
+    [JsonPropertyName("theme_preset")] public string ThemePreset { get; set; } = "resolve";
     [JsonPropertyName("ui_density")] public string UiDensity { get; set; } = "standard"; // compact | standard | large
     [JsonPropertyName("ui_corners")] public string UiCorners { get; set; } = "sharp";    // sharp | standard | soft
+    [JsonPropertyName("ui_surface")] public string UiSurface { get; set; } = "flat";     // flat | elevated | contrast
     [JsonPropertyName("ui_scale")] public int UiScale { get; set; } = 100;               // 90 | 100 | 110
-    [JsonPropertyName("sync_windhawk_accent")] public bool SyncWindhawkAccent { get; set; } = true;
-    [JsonPropertyName("accent_fallback")] public string AccentFallback { get; set; } = "#14b8a6";
+    [JsonPropertyName("sidebar_compact")] public bool SidebarCompact { get; set; } = false;
+    [JsonPropertyName("sync_windhawk_accent")] public bool SyncWindhawkAccent { get; set; } = false;
+    [JsonPropertyName("accent_mode")] public string AccentMode { get; set; } = "theme";  // theme | custom
+    [JsonPropertyName("accent_fallback")] public string AccentFallback { get; set; } = "#e4e4e7";
     [JsonPropertyName("recorder")] public RecorderConfig Recorder { get; set; } = new();
 }
 
