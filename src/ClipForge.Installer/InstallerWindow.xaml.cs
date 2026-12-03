@@ -118,14 +118,13 @@ public static class InstallerLogic
     public static void Install(string targetDir, bool createDesktop, bool createStartMenu, bool autostart, Action<double, string> onProgress)
     {
         targetDir = targetDir.Trim().Trim('"').TrimEnd('\\', '/');
-        onProgress(5, "Zamykanie aktywnych instancji Clip Forge...");
-        foreach (var p in Process.GetProcessesByName("ClipForge"))
-        {
-            try { p.Kill(true); p.WaitForExit(3000); } catch { }
-        }
-        Thread.Sleep(250);
+        string fullTarget = Path.GetFullPath(targetDir);
 
-        Directory.CreateDirectory(targetDir);
+        onProgress(5, "Zamykanie aktywnych procesów Clip Forge i FFmpeg...");
+        StopProcessesInDir(fullTarget);
+        Thread.Sleep(400);
+
+        Directory.CreateDirectory(fullTarget);
         onProgress(15, "Wypakowywanie ClipForge.exe, UI i FFmpeg...");
 
         using var payloadStream = typeof(InstallerLogic).Assembly.GetManifestResourceStream("ClipForge.payload.zip")
@@ -137,8 +136,8 @@ public static class InstallerLogic
 
         foreach (var entry in archive.Entries)
         {
-            string dest = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
-            if (!dest.StartsWith(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase)) continue;
+            string dest = Path.GetFullPath(Path.Combine(fullTarget, entry.FullName));
+            if (!dest.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase)) continue;
 
             if (string.IsNullOrEmpty(entry.Name))
             {
@@ -147,7 +146,16 @@ public static class InstallerLogic
             else
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                entry.ExtractToFile(dest, overwrite: true);
+
+                // Skip rewriting identical ffmpeg.exe during updates
+                if (entry.Name.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(dest) && new FileInfo(dest).Length == entry.Length)
+                {
+                    done++;
+                    continue;
+                }
+
+                ExtractWithRetry(entry, dest, fullTarget);
             }
             done++;
             double pct = 15.0 + (done * 70.0 / total);
@@ -187,6 +195,46 @@ public static class InstallerLogic
         onProgress(96, "Rejestracja w systemie Windows...");
         RegisterUninstall(targetDir, appExe, uninstaller);
         onProgress(100, "Gotowe!");
+    }
+
+    private static void StopProcessesInDir(string fullTargetDir)
+    {
+        foreach (var p in Process.GetProcessesByName("ClipForge"))
+        {
+            try { p.Kill(true); p.WaitForExit(3000); } catch { }
+        }
+        foreach (var p in Process.GetProcessesByName("ffmpeg"))
+        {
+            try
+            {
+                string? exePath = p.MainModule?.FileName;
+                if (!string.IsNullOrEmpty(exePath) &&
+                    Path.GetFullPath(exePath).StartsWith(fullTargetDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    p.Kill(true);
+                    p.WaitForExit(3000);
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static void ExtractWithRetry(ZipArchiveEntry entry, string dest, string fullTargetDir)
+    {
+        for (int attempt = 1; attempt <= 10; attempt++)
+        {
+            try
+            {
+                entry.ExtractToFile(dest, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < 10)
+            {
+                StopProcessesInDir(fullTargetDir);
+                Thread.Sleep(250);
+            }
+        }
+        entry.ExtractToFile(dest, overwrite: true);
     }
 
     private static void CreateShortcut(string lnkPath, string targetExe, string workDir)
