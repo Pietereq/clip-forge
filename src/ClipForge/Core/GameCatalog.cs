@@ -64,16 +64,59 @@ public sealed class GameCatalog
         ["252950"] = "Rocket League",
     };
 
+    private static readonly HashSet<string> NonSteamGeneric = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pulpit / ekran", "nagrania clip forge", "inne nagrania", "obs / nagrania",
+        "steelseries moments", "desktopcapture", "desktop",
+        "roblox", "valorant", "league of legends", "fortnite", "minecraft"
+    };
+
+    private sealed class CachedSteamEntry
+    {
+        public string appid { get; set; } = "";
+        public string name { get; set; } = "";
+    }
+
+    private static readonly string AppIdMapCacheFile = Path.Combine(AppPaths.CacheDir, "steam_appid_map.json");
+    private readonly object _mapLock = new();
+    private readonly object _catLock = new();
+    private Dictionary<string, CachedSteamEntry> _cachedAppIdMap = new(StringComparer.OrdinalIgnoreCase);
+
     public string? SteamRoot { get; private set; }
     private readonly Dictionary<string, CatalogGame> _byAppId = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CatalogGame> _byCompact = new(StringComparer.OrdinalIgnoreCase);
 
-    public int Count => _byAppId.Count;
+    public int Count { get { lock (_catLock) return _byAppId.Count; } }
 
     public GameCatalog()
     {
         SteamRoot = FindSteamRoot();
+        LoadAppIdMapCache();
         Refresh();
+    }
+
+    private void LoadAppIdMapCache()
+    {
+        lock (_mapLock)
+        {
+            try
+            {
+                if (File.Exists(AppIdMapCacheFile))
+                {
+                    var d = JsonSerializer.Deserialize<Dictionary<string, CachedSteamEntry>>(File.ReadAllText(AppIdMapCacheFile));
+                    if (d != null) _cachedAppIdMap = new Dictionary<string, CachedSteamEntry>(d, StringComparer.OrdinalIgnoreCase);
+                }
+            }
+            catch { _cachedAppIdMap = new(StringComparer.OrdinalIgnoreCase); }
+        }
+    }
+
+    private void SaveAppIdMapCache()
+    {
+        lock (_mapLock)
+        {
+            try { File.WriteAllText(AppIdMapCacheFile, JsonSerializer.Serialize(_cachedAppIdMap)); } catch { }
+        }
     }
 
     private static string Compact(string s) => Regex.Replace(s.ToLowerInvariant(), @"[^a-z0-9]+", "");
@@ -273,16 +316,22 @@ public sealed class GameCatalog
 
     private void Register(CatalogGame g)
     {
-        _byAppId[g.AppId] = g;
-        _byCompact[Compact(g.Name)] = g;
-        if (!string.IsNullOrWhiteSpace(g.InstallDir))
-            _byCompact.TryAdd(Compact(g.InstallDir), g);
+        lock (_catLock)
+        {
+            _byAppId[g.AppId] = g;
+            _byCompact[Compact(g.Name)] = g;
+            if (!string.IsNullOrWhiteSpace(g.InstallDir))
+                _byCompact.TryAdd(Compact(g.InstallDir), g);
+        }
     }
 
     public void Refresh()
     {
-        _byAppId.Clear();
-        _byCompact.Clear();
+        lock (_catLock)
+        {
+            _byAppId.Clear();
+            _byCompact.Clear();
+        }
 
         if (SteamRoot != null)
         {
@@ -332,7 +381,8 @@ public sealed class GameCatalog
                 {
                     using var doc = JsonDocument.Parse(File.ReadAllText(f));
                     string name = doc.RootElement.TryGetProperty("DisplayName", out var dn) ? dn.GetString() ?? "" : "";
-                    if (string.IsNullOrWhiteSpace(name) || _byCompact.ContainsKey(Compact(name))) continue;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    lock (_catLock) { if (_byCompact.ContainsKey(Compact(name))) continue; }
                     string app = doc.RootElement.TryGetProperty("AppName", out var an) ? an.GetString() ?? name : name;
                     string loc = doc.RootElement.TryGetProperty("InstallLocation", out var il) ? il.GetString() ?? "" : "";
                     Register(new CatalogGame
@@ -367,9 +417,12 @@ public sealed class GameCatalog
                         string low = prop.Name.ToLowerInvariant();
                         foreach (var (needle, rid, rname) in known)
                         {
-                            if (low.Contains(needle) && !_byCompact.ContainsKey(Compact(rname)))
+                            if (low.Contains(needle))
                             {
-                                Register(new CatalogGame { AppId = rid, Name = rname, Platform = "Riot" });
+                                bool exists;
+                                lock (_catLock) exists = _byCompact.ContainsKey(Compact(rname));
+                                if (!exists)
+                                    Register(new CatalogGame { AppId = rid, Name = rname, Platform = "Riot" });
                             }
                         }
                     }
@@ -377,11 +430,203 @@ public sealed class GameCatalog
             }
             catch { }
         }
+
+        // 4. Register uninstalled KnownSteamIds present in local librarycache (100% offline!)
+        if (SteamRoot != null)
+        {
+            string libcache = Path.Combine(SteamRoot, "appcache", "librarycache");
+            foreach (var kv in KnownSteamIds)
+            {
+                bool exists;
+                lock (_catLock) exists = _byAppId.ContainsKey(kv.Key) || _byCompact.ContainsKey(Compact(kv.Value));
+                if (exists) continue;
+                var (p, h, hr) = FindCovers(libcache, kv.Key);
+                if (p != null || h != null || hr != null)
+                {
+                    Register(new CatalogGame
+                    {
+                        AppId = kv.Key,
+                        Name = kv.Value,
+                        Platform = "Steam",
+                        CoverPortrait = p,
+                        CoverHeader = h,
+                        CoverHero = hr
+                    });
+                }
+            }
+
+            // 5. Rehydrate previously resolved uninstalled Steam games from local cache (100% offline!)
+            Dictionary<string, CachedSteamEntry> snapMap;
+            lock (_mapLock) snapMap = new Dictionary<string, CachedSteamEntry>(_cachedAppIdMap, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in snapMap)
+            {
+                var entry = kv.Value;
+                if (entry == null || string.IsNullOrWhiteSpace(entry.appid) || !entry.appid.All(char.IsDigit)) continue;
+                bool exists;
+                lock (_catLock) exists = _byCompact.ContainsKey(kv.Key);
+                if (exists) continue;
+                var (p, h, hr) = FindCovers(libcache, entry.appid);
+                string dispName = !string.IsNullOrWhiteSpace(entry.name) ? entry.name : kv.Key;
+                var cg = new CatalogGame
+                {
+                    AppId = entry.appid,
+                    Name = dispName,
+                    Platform = "Steam",
+                    CoverPortrait = p,
+                    CoverHeader = h,
+                    CoverHero = hr
+                };
+                lock (_catLock)
+                {
+                    _byAppId.TryAdd(entry.appid, cg);
+                    _byCompact[kv.Key] = cg;
+                    _byCompact.TryAdd(Compact(dispName), cg);
+                }
+            }
+        }
+    }
+
+    public async Task<CatalogGame?> ResolveUnmatchedSteamGameAsync(string gameName)
+    {
+        if (string.IsNullOrWhiteSpace(gameName)) return null;
+        if (NonSteamGeneric.Contains(gameName.Trim())) return null;
+
+        string comp = Compact(gameName);
+        if (string.IsNullOrEmpty(comp)) return null;
+
+        // Already matched locally? (If non-Steam e.g. Riot/Epic, do not query Steam)
+        var existing = MatchGame(gameName);
+        if (existing != null) return existing.Platform == "Steam" ? existing : null;
+
+        // Check cached map (including negative cache "" so we don't spam API for non-Steam apps)
+        CachedSteamEntry? cached = null;
+        bool hasCache;
+        lock (_mapLock) hasCache = _cachedAppIdMap.TryGetValue(comp, out cached);
+        if (hasCache)
+        {
+            if (cached == null || string.IsNullOrEmpty(cached.appid)) return null;
+            string nm = !string.IsNullOrWhiteSpace(cached.name) ? cached.name : gameName;
+            return RegisterResolvedSteamApp(comp, nm, cached.appid);
+        }
+
+        // Clean search term candidates (e.g. "The Witcher 3 Wild Hunt — Remastered" -> try full, then without suffix)
+        var queries = new List<string>();
+        string q1 = Regex.Replace(gameName, @"[—–\-:|]+", " ").Trim();
+        q1 = Regex.Replace(q1, @"\s+", " ");
+        queries.Add(q1);
+        string q2 = Regex.Replace(q1, @"\b(Remastered|Steam Edition|Demo|Edition|Beta|Playtest)\b", "", RegexOptions.IgnoreCase).Trim();
+        q2 = Regex.Replace(q2, @"\s+", " ");
+        if (!string.IsNullOrWhiteSpace(q2) && !q2.Equals(q1, StringComparison.OrdinalIgnoreCase))
+            queries.Add(q2);
+
+        string libcache = SteamRoot != null ? Path.Combine(SteamRoot, "appcache", "librarycache") : "";
+        string? bestAppId = null;
+        string? bestName = null;
+        int bestScore = -1;
+
+        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.1");
+
+        foreach (var q in queries)
+        {
+            try
+            {
+                string url = $"https://store.steampowered.com/api/storesearch/?term={Uri.EscapeDataString(q)}&l=english&cc=US";
+                using var resp = await http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode) continue;
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                string targetComp = Compact(q);
+
+                foreach (var it in items.EnumerateArray())
+                {
+                    if (!it.TryGetProperty("id", out var idEl)) continue;
+                    string aid = idEl.GetInt32().ToString();
+                    string itName = it.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    string itComp = Compact(itName);
+                    if (string.IsNullOrEmpty(itComp)) continue;
+
+                    bool inLocalCache = !string.IsNullOrEmpty(libcache) &&
+                        (Directory.Exists(Path.Combine(libcache, aid)) || File.Exists(Path.Combine(libcache, $"{aid}_header.jpg")));
+
+                    int score = 0;
+                    if (itComp == comp || itComp == targetComp)
+                        score += 100;
+                    else if (itComp.Contains(targetComp) || targetComp.Contains(itComp))
+                    {
+                        double ratio = (double)Math.Min(itComp.Length, targetComp.Length) / Math.Max(itComp.Length, targetComp.Length);
+                        score += ratio >= 0.65 ? 70 : 35;
+                    }
+                    else
+                        score += 10;
+
+                    if (inLocalCache) score += 50; // Strongly prefer games already present in local Steam librarycache!
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestAppId = aid;
+                        bestName = itName;
+                    }
+                }
+
+                // Stop early only when we have a strong name match + local cache hit
+                if (bestAppId != null && bestScore >= 120) break;
+            }
+            catch { }
+        }
+
+        // Reject weak/unrelated matches (avoid false positives for non-Steam apps)
+        if (bestScore < 60)
+        {
+            bestAppId = null;
+            bestName = null;
+        }
+
+        lock (_mapLock)
+        {
+            _cachedAppIdMap[comp] = new CachedSteamEntry
+            {
+                appid = bestAppId ?? "",
+                name = bestName ?? gameName
+            };
+            SaveAppIdMapCache();
+        }
+
+        if (string.IsNullOrEmpty(bestAppId)) return null;
+        return RegisterResolvedSteamApp(comp, bestName ?? gameName, bestAppId);
+    }
+
+    private CatalogGame RegisterResolvedSteamApp(string compKey, string displayName, string appid)
+    {
+        string libcache = SteamRoot != null ? Path.Combine(SteamRoot, "appcache", "librarycache") : "";
+        var (p, h, hr) = !string.IsNullOrEmpty(libcache) ? FindCovers(libcache, appid) : (null, null, null);
+        var cg = new CatalogGame
+        {
+            AppId = appid,
+            Name = displayName,
+            Platform = "Steam",
+            CoverPortrait = p,
+            CoverHeader = h,
+            CoverHero = hr
+        };
+        lock (_catLock)
+        {
+            _byAppId[appid] = cg;
+            _byCompact[compKey] = cg;
+            _byCompact.TryAdd(Compact(displayName), cg);
+        }
+        return cg;
     }
 
     public CatalogGame? GetByAppId(string appid)
     {
-        if (_byAppId.TryGetValue(appid, out var g)) return g;
+        lock (_catLock)
+        {
+            if (_byAppId.TryGetValue(appid, out var g)) return g;
+        }
         if (SteamRoot != null)
         {
             string libcache = Path.Combine(SteamRoot, "appcache", "librarycache");
@@ -406,27 +651,30 @@ public sealed class GameCatalog
     {
         if (string.IsNullOrWhiteSpace(rawName)) return null;
         string comp = Compact(rawName);
-        if (Aliases.TryGetValue(comp, out var alias) && _byCompact.TryGetValue(alias, out var ga))
-            return ga;
-        if (_byCompact.TryGetValue(comp, out var g)) return g;
-
-        if (comp.Length >= 4)
+        lock (_catLock)
         {
-            CatalogGame? best = null;
-            double bestScore = 0;
-            foreach (var kv in _byCompact)
+            if (Aliases.TryGetValue(comp, out var alias) && _byCompact.TryGetValue(alias, out var ga))
+                return ga;
+            if (_byCompact.TryGetValue(comp, out var g)) return g;
+
+            if (comp.Length >= 4)
             {
-                if (kv.Key.Contains(comp) || comp.Contains(kv.Key))
+                CatalogGame? best = null;
+                double bestScore = 0;
+                foreach (var kv in _byCompact)
                 {
-                    double score = (double)Math.Min(comp.Length, kv.Key.Length) / Math.Max(comp.Length, kv.Key.Length);
-                    if (score >= 0.72 && score > bestScore)
+                    if (kv.Key.Contains(comp) || comp.Contains(kv.Key))
                     {
-                        bestScore = score;
-                        best = kv.Value;
+                        double score = (double)Math.Min(comp.Length, kv.Key.Length) / Math.Max(comp.Length, kv.Key.Length);
+                        if (score >= 0.72 && score > bestScore)
+                        {
+                            bestScore = score;
+                            best = kv.Value;
+                        }
                     }
                 }
+                if (best != null) return best;
             }
-            if (best != null) return best;
         }
         return null;
     }
@@ -465,8 +713,14 @@ public sealed class GameCatalog
         return null;
     }
 
-    public List<object> ListAll() => _byAppId.Values
-        .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
-        .Select(g => (object)new { appid = g.AppId, name = g.Name, platform = g.Platform, has_cover = g.CoverPortrait != null || g.CoverHeader != null })
-        .ToList();
+    public List<object> ListAll()
+    {
+        lock (_catLock)
+        {
+            return _byAppId.Values
+                .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (object)new { appid = g.AppId, name = g.Name, platform = g.Platform, has_cover = g.CoverPortrait != null || g.CoverHeader != null })
+                .ToList();
+        }
+    }
 }

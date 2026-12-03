@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ClipForge-Setup</AssemblyName>
     <RootNamespace>ClipForge.Installer</RootNamespace>
-    <Version>2.1.1</Version>
+    <Version>2.1.2</Version>
     <Product>Clip Forge Setup</Product>
     <Company>Pietereq</Company>
     <Description>Instalator aplikacji Clip Forge dla Windows 11</Description>

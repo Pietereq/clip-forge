@@ -252,6 +252,46 @@ public sealed class ClipScanner : IDisposable
             _lastScanTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
             _initialDone = true;
         }
+
+        // Background-resolve uninstalled Steam games (e.g. Garry's Mod, Witcher 3, Schedule I)
+        // to their Steam AppID -> immediately pulls local librarycache covers and refreshes UI!
+        var unmatchedGames = newGames.Values
+            .Where(g => string.IsNullOrEmpty(g.steam_appid) || !g.steam_appid.All(char.IsDigit))
+            .Select(g => (g.id, g.name))
+            .ToList();
+
+        if (unmatchedGames.Count > 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                int anyResolved = 0;
+                await Parallel.ForEachAsync(unmatchedGames, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (item, _) =>
+                {
+                    var (gid, gname) = item;
+                    var resolved = await _catalog.ResolveUnmatchedSteamGameAsync(gname);
+                    if (resolved == null) return;
+                    lock (_lock)
+                    {
+                        if (_games.TryGetValue(gid, out var grp))
+                        {
+                            grp.steam_appid = resolved.AppId;
+                            grp.CoverPortraitPath = resolved.CoverPortrait;
+                            grp.CoverHeaderPath = resolved.CoverHeader;
+                            grp.CoverHeroPath = resolved.CoverHero;
+                            grp.has_portrait = true;
+                            grp.has_header = true;
+                            grp.has_hero = true;
+                            Interlocked.Exchange(ref anyResolved, 1);
+                        }
+                    }
+                });
+                if (anyResolved != 0)
+                {
+                    try { _onUpdated(); } catch { }
+                }
+            });
+        }
+
         return Snapshot();
     }
 
@@ -385,9 +425,16 @@ public sealed class ClipScanner : IDisposable
 
     private static string SplitCamel(string s)
     {
+        // Preserve intentional CamelCase tokens in hyphenated names (e.g. PowerWash-Simulator, GeoGuessr-Steam-Edition, tModLoader)
+        if (s.Contains('-') || s.Contains('_'))
+        {
+            s = Regex.Replace(s, @"[_\-]+", " ");
+            return Regex.Replace(s, @"\s+", " ").Trim();
+        }
+        // Keep known single-word stylized names intact
+        if (s.Equals("tModLoader", StringComparison.OrdinalIgnoreCase)) return "tModLoader";
         s = Regex.Replace(s, @"([a-z])([A-Z])", "$1 $2");
         s = Regex.Replace(s, @"([A-Za-z])(\d)", "$1 $2");
-        s = Regex.Replace(s, @"[_\-]+", " ");
         return Regex.Replace(s, @"\s+", " ").Trim();
     }
 
