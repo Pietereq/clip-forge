@@ -1,0 +1,24 @@
+# Local runtime data & user recordings
+data/
+bin/
+release/
+dist*/
+build_out/
+
+# Legacy prototype leftovers
+.venv/
+helpers/
+app/
+launcher.py
+ClipForge.bat
+
+# Build outputs & binaries
+*.exe
+*.dll
+*.pdb
+payload.zip
+src/*/bin/
+src/*/obj/
+.vs/
+*.user
+*.suo

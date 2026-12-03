@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#0e1016"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="540" rx="16" fill="#0b0d12" stroke="#252c3b" stroke-width="1.5"/>
+
+  <!-- Left Card: Visual Source Picker -->
+  <g transform="translate(24, 24)">
+    <rect width="564" height="492" rx="12" fill="url(#cardBg)" stroke="#252c3b"/>
+    <text x="20" y="34" fill="#2dd4bf" font-family="Consolas, monospace" font-size="11" font-weight="700">01 • INSTANT REPLAY &amp; VISUAL PICKER</text>
+    <text x="20" y="58" fill="#f1f5f9" font-family="Segoe UI, Inter, sans-serif" font-size="19" font-weight="700">Podgląd okien, ekranów i Auto-Audio</text>
+
+    <!-- 2 Tabs -->
+    <rect x="20" y="76" width="250" height="34" rx="7" fill="#0d0f14" stroke="#252b38"/>
+    <rect x="24" y="80" width="120" height="26" rx="5" fill="#212734"/>
+    <text x="84" y="97" text-anchor="middle" fill="#f1f5f9" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Aplikacje</text>
+    <text x="204" y="97" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Cały ekran</text>
+
+    <!-- 2x2 Window Preview Cards -->
+    <g transform="translate(20, 124)">
+      <rect x="0" y="0" width="254" height="128" rx="8" fill="#090b10" stroke="#14b8a6" stroke-width="2"/>
+      <rect x="10" y="10" width="234" height="84" rx="4" fill="#121826"/>
+      <text x="127" y="56" text-anchor="middle" fill="#2dd4bf" font-family="Consolas, monospace" font-size="12">Counter-Strike 2 (DXGI)</text>
+      <text x="14" y="114" fill="#f1f5f9" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="600">Counter-Strike 2</text>
+      <text x="206" y="114" fill="#64748b" font-family="Consolas, monospace" font-size="10">2560×1440</text>
+
+      <rect x="268" y="0" width="254" height="128" rx="8" fill="#090b10" stroke="#252b38"/>
+      <rect x="278" y="10" width="234" height="84" rx="4" fill="#12151f"/>
+      <text x="395" y="56" text-anchor="middle" fill="#64748b" font-family="Consolas, monospace" font-size="12">Ekran 1 (Główny)</text>
+      <text x="282" y="114" fill="#cbd5e1" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="600">Monitor 1 • 60 FPS</text>
+    </g>
+
+    <!-- Auto-Audio Box -->
+    <rect x="20" y="270" width="524" height="114" rx="8" fill="#0d0f14" stroke="#252b38"/>
+    <text x="36" y="294" fill="#f1f5f9" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="600">Domyślne: przechwytuj aktywne aplikacje jako osobne ścieżki</text>
+    <text x="36" y="313" fill="#64748b" font-family="Segoe UI, sans-serif" font-size="11">Windows 11 WASAPI Process Loopback • niezależne suwaki 0–200% w edytorze</text>
+    <g transform="translate(36, 330)" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="600">
+      <rect x="0" y="0" width="90" height="28" rx="6" fill="#14b8a6" fill-opacity="0.16" stroke="#14b8a6" stroke-opacity="0.5"/>
+      <text x="45" y="18" text-anchor="middle" fill="#2dd4bf">Gra</text>
+      <rect x="98" y="0" width="96" height="28" rx="6" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.5"/>
+      <text x="146" y="18" text-anchor="middle" fill="#38bdf8">Discord</text>
+      <rect x="202" y="0" width="96" height="28" rx="6" fill="#a78bfa" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.5"/>
+      <text x="250" y="18" text-anchor="middle" fill="#a78bfa">Spotify</text>
+      <rect x="306" y="0" width="104" height="28" rx="6" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.5"/>
+      <text x="358" y="18" text-anchor="middle" fill="#f59e0b">Mikrofon</text>
+    </g>
+
+    <!-- Bottom Hotkey & Replay Specs -->
+    <rect x="20" y="400" width="524" height="70" rx="8" fill="#131722" stroke="#252b38"/>
+    <text x="36" y="427" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="12">Bufor Replay: <tspan fill="#f1f5f9" font-weight="700">30s – 30 min</tspan>  •  Jakość: <tspan fill="#f1f5f9" font-weight="700">Niskie → Ultra</tspan></text>
+    <text x="36" y="451" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="12">Dowolny skrót klawiszowy lub przycisk myszy: <tspan fill="#2dd4bf" font-family="Consolas, monospace" font-weight="700">Mouse4 / Alt+F10 / F9</tspan></text>
+  </g>
+
+  <!-- Right Card: Pro NLE Editor & Discord 10 MB -->
+  <g transform="translate(612, 24)">
+    <rect width="564" height="492" rx="12" fill="url(#cardBg)" stroke="#252c3b"/>
+    <text x="20" y="34" fill="#818cf8" font-family="Consolas, monospace" font-size="11" font-weight="700">02 • MULTI-TRACK NLE &amp; DISCORD 10 MB</text>
+    <text x="20" y="58" fill="#f1f5f9" font-family="Segoe UI, Inter, sans-serif" font-size="19" font-weight="700">Edytor z waveformami i eksport w 1–2s</text>
+
+    <!-- NLE Topbar + Preview + Inspector -->
+    <rect x="20" y="76" width="524" height="200" rx="8" fill="#090b10" stroke="#252b38"/>
+    <rect x="20" y="76" width="524" height="24" rx="8" fill="#12151e"/>
+    <text x="32" y="92" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">1080p • 60 FPS • 52.4 MB • C:\Users\...\SteelSeries Moments\...</text>
+
+    <!-- Video Area -->
+    <rect x="30" y="108" width="330" height="158" rx="4" fill="#050608" stroke="#1e2430"/>
+    <rect x="155" y="112" width="80" height="150" fill="#14b8a6" fill-opacity="0.09" stroke="#14b8a6" stroke-width="1.5"/>
+    <text x="195" y="192" text-anchor="middle" fill="#2dd4bf" font-family="Consolas, monospace" font-size="12" font-weight="700">9:16 CROP</text>
+
+    <!-- Right Inspector -->
+    <rect x="370" y="108" width="164" height="158" rx="4" fill="#12151e" stroke="#252b38"/>
+    <text x="382" y="126" fill="#64748b" font-family="Segoe UI, sans-serif" font-size="9.5" font-weight="700">ROZMIAR PŁÓTNA</text>
+    <rect x="382" y="134" width="42" height="24" rx="4" fill="#14b8a6" fill-opacity="0.2" stroke="#14b8a6"/>
+    <text x="403" y="149" text-anchor="middle" fill="#f1f5f9" font-family="Segoe UI, sans-serif" font-size="9.5">16:9</text>
+    <rect x="430" y="134" width="42" height="24" rx="4" fill="#0d0f14" stroke="#252b38"/>
+    <text x="451" y="149" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="9.5">9:16</text>
+    <rect x="478" y="134" width="42" height="24" rx="4" fill="#0d0f14" stroke="#252b38"/>
+    <text x="499" y="149" text-anchor="middle" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="9.5">1:1</text>
+
+    <text x="382" y="182" fill="#64748b" font-family="Segoe UI, sans-serif" font-size="9.5" font-weight="700">EKSPORT</text>
+    <text x="382" y="200" fill="#cbd5e1" font-family="Consolas, monospace" font-size="10">MP4 / WebM / MKV / GIF</text>
+    <text x="382" y="218" fill="#2dd4bf" font-family="Consolas, monospace" font-size="10">NVENC • 9.35 MB cel</text>
+    <rect x="382" y="232" width="140" height="24" rx="5" fill="#5865f2"/>
+    <text x="452" y="248" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="700">Pod Discorda (10 MB)</text>
+
+    <!-- Bottom Feature Checklist -->
+    <g transform="translate(20, 294)" font-family="Segoe UI, sans-serif" font-size="12.5" fill="#cbd5e1">
+      <rect width="524" height="176" rx="8" fill="#0d0f14" stroke="#252b38"/>
+      <text x="18" y="30"><tspan fill="#2dd4bf" font-weight="700">✓</tspan>  Prawdziwe waveformy audio + suwaki głośności <tspan fill="#f1f5f9" font-weight="600">0% – 200%</tspan> na żywo</text>
+      <text x="18" y="58"><tspan fill="#2dd4bf" font-weight="700">✓</tspan>  Jedno kliknięcie <tspan fill="#2dd4bf" font-weight="600">Denoise</tspan> (FFmpeg highpass + afftdn + voice compressor)</text>
+      <text x="18" y="86"><tspan fill="#2dd4bf" font-weight="700">✓</tspan>  Wyciszanie fragmentów na osi czasu (<tspan fill="#f1f5f9" font-family="Consolas, monospace">M</tspan>) per ścieżka lub globalnie</text>
+      <text x="18" y="114"><tspan fill="#2dd4bf" font-weight="700">✓</tspan>  Gwarancja limitu <tspan fill="#818cf8" font-weight="600">10 MB Discord</tspan> + kopiowanie pliku do schowka (<tspan fill="#f1f5f9" font-family="Consolas, monospace">Ctrl+V</tspan>)</text>
+      <text x="18" y="142"><tspan fill="#2dd4bf" font-weight="700">✓</tspan>  Własne animowane powiadomienie WPF + dźwięk chime + Auto-Updater GitHub</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0d13"/>
+      <stop offset="55%" stop-color="#111520"/>
+      <stop offset="100%" stop-color="#0c1018"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.22" cy="0.32" r="0.52">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.82" cy="0.72" r="0.45">
+      <stop offset="0%" stop-color="#5865f2" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#5865f2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="blade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#0d9488"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#ffffff" stroke-opacity="0.03" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="420" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="420" rx="20" fill="url(#grid)"/>
+  <rect width="1280" height="420" rx="20" fill="url(#glow1)"/>
+  <rect width="1280" height="420" rx="20" fill="url(#glow2)"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="418.5" rx="19.5" fill="none" stroke="#283142" stroke-width="1.5"/>
+
+  <!-- Left: Brand & Headline -->
+  <g transform="translate(76, 86)">
+    <!-- Squircle Logo -->
+    <rect width="74" height="74" rx="18" fill="#141925" stroke="#303b52" stroke-width="1.5"/>
+    <path d="M41 14 L21 40 H36 L33 60 L53 34 H38 Z" fill="url(#blade)"/>
+    <path d="M20 18 H15 V26" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+    <path d="M54 56 H59 V48" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/>
+
+    <text x="96" y="38" fill="#f8fafc" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="44" font-weight="800" letter-spacing="-1">Clip Forge</text>
+    <rect x="330" y="13" width="66" height="26" rx="6" fill="#14b8a6" fill-opacity="0.16" stroke="#14b8a6" stroke-opacity="0.5"/>
+    <text x="363" y="30" text-anchor="middle" fill="#2dd4bf" font-family="Consolas, monospace" font-size="13" font-weight="700">v2.0.0</text>
+    <text x="97" y="66" fill="#94a3b8" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="18" font-weight="500">Native Windows 11 Game Clip Studio &amp; Discord 10 MB Compressor</text>
+  </g>
+
+  <!-- Feature Pills -->
+  <g transform="translate(76, 198)" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13.5" font-weight="600">
+    <rect x="0" y="0" width="166" height="34" rx="8" fill="#161b26" stroke="#2b3447"/>
+    <circle cx="18" cy="17" r="4.5" fill="#2dd4bf"/>
+    <text x="32" y="21.5" fill="#e2e8f0">RTX NVENC (&lt; 2s)</text>
+
+    <rect x="178" y="0" width="210" height="34" rx="8" fill="#161b26" stroke="#2b3447"/>
+    <circle cx="196" cy="17" r="4.5" fill="#38bdf8"/>
+    <text x="210" y="21.5" fill="#e2e8f0">WASAPI Per-App Audio</text>
+
+    <rect x="400" y="0" width="194" height="34" rx="8" fill="#1b1f3b" stroke="#5865f2" stroke-opacity="0.6"/>
+    <circle cx="418" cy="17" r="4.5" fill="#818cf8"/>
+    <text x="432" y="21.5" fill="#c7d2fe">Discord 10 MB • Ctrl+V</text>
+  </g>
+
+  <!-- Subtitle -->
+  <text x="76" y="274" fill="#94a3b8" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="15">
+    Instant Replay (30s–30min) • Multi-track 0–200% Mixer + Voice Denoise • 9:16 Crop • GitHub Auto-Updater
+  </text>
+
+  <!-- Tech Stack Footer -->
+  <text x="76" y="346" fill="#64748b" font-family="Consolas, monospace" font-size="13">
+    .NET 10 WPF + WebView2  •  DXGI ddagrab  •  Windows 11 Process Loopback  •  FFmpeg NVENC  •  SQLite
+  </text>
+
+  <!-- Right Side: Sleek Mini Multi-Track Timeline Graphic -->
+  <g transform="translate(748, 72)">
+    <rect width="460" height="276" rx="14" fill="#0e1118" stroke="#273042" stroke-width="1.5"/>
+    <!-- Window bar -->
+    <rect width="460" height="32" rx="14" fill="#141824"/>
+    <rect y="18" width="460" height="14" fill="#141824"/>
+    <circle cx="18" cy="16" r="4" fill="#334155"/>
+    <circle cx="32" cy="16" r="4" fill="#334155"/>
+    <circle cx="46" cy="16" r="4" fill="#334155"/>
+    <text x="230" y="20" text-anchor="middle" fill="#64748b" font-family="Consolas, monospace" font-size="11">Deadlock — 1080p60 • 3 tracks</text>
+
+    <!-- Video Preview Box -->
+    <rect x="16" y="44" width="428" height="92" rx="8" fill="#090b10" stroke="#212938"/>
+    <!-- Subtle 9:16 crop frame indicator -->
+    <rect x="190" y="48" width="80" height="84" rx="3" fill="#14b8a6" fill-opacity="0.08" stroke="#14b8a6" stroke-width="1.5"/>
+    <text x="230" y="64" text-anchor="middle" fill="#2dd4bf" font-family="Consolas, monospace" font-size="10" font-weight="700">9:16</text>
+
+    <!-- Multi-track waveforms -->
+    <!-- Track 1: Game (Teal) -->
+    <rect x="16" y="148" width="90" height="32" rx="4" fill="#131722" stroke="#222a3a"/>
+    <text x="24" y="162" fill="#2dd4bf" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700">Game</text>
+    <text x="80" y="162" fill="#94a3b8" font-family="Consolas, monospace" font-size="9">120%</text>
+    <rect x="24" y="169" width="68" height="4" rx="2" fill="#1f2937"/>
+    <rect x="24" y="169" width="44" height="4" rx="2" fill="#2dd4bf"/>
+
+    <rect x="112" y="148" width="332" height="32" rx="4" fill="#0b0e14" stroke="#222a3a"/>
+    <rect x="172" y="150" width="150" height="28" fill="#2dd4bf" fill-opacity="0.16"/>
+    <path d="M118 164 L126 158 L134 170 L142 155 L150 172 L158 160 L166 167 L176 153 L184 175 L192 151 L202 174 L212 156 L222 172 L232 152 L242 176 L252 155 L262 173 L272 154 L284 175 L296 157 L308 171 L320 156 L332 168 L344 159 L358 169 L374 161 L392 167 L412 162 L438 164" fill="none" stroke="#2dd4bf" stroke-width="1.8" stroke-linejoin="round"/>
+
+    <!-- Track 2: Discord (Blue) -->
+    <rect x="16" y="186" width="90" height="32" rx="4" fill="#131722" stroke="#222a3a"/>
+    <text x="24" y="200" fill="#38bdf8" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700">Discord</text>
+    <text x="80" y="200" fill="#94a3b8" font-family="Consolas, monospace" font-size="9">150%</text>
+    <rect x="24" y="207" width="68" height="4" rx="2" fill="#1f2937"/>
+    <rect x="24" y="207" width="54" height="4" rx="2" fill="#38bdf8"/>
+
+    <rect x="112" y="186" width="332" height="32" rx="4" fill="#0b0e14" stroke="#222a3a"/>
+    <rect x="172" y="188" width="150" height="28" fill="#38bdf8" fill-opacity="0.16"/>
+    <path d="M118 202 L148 202 L158 195 L168 209 L180 192 L192 213 L204 190 L216 212 L228 196 L240 206 L264 202 L278 193 L290 211 L304 195 L318 208 L344 202 L382 202 L396 196 L410 207 L438 202" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linejoin="round"/>
+
+    <!-- Track 3: Mic + Denoise (Amber) -->
+    <rect x="16" y="224" width="90" height="32" rx="4" fill="#131722" stroke="#222a3a"/>
+    <text x="24" y="238" fill="#f59e0b" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700">Mic</text>
+    <rect x="64" y="229" width="36" height="12" rx="3" fill="#14b8a6" fill-opacity="0.22" stroke="#14b8a6" stroke-opacity="0.6"/>
+    <text x="82" y="238" text-anchor="middle" fill="#2dd4bf" font-family="Segoe UI, sans-serif" font-size="7.5" font-weight="700">DENOISE</text>
+    <rect x="24" y="245" width="68" height="4" rx="2" fill="#1f2937"/>
+    <rect x="24" y="245" width="58" height="4" rx="2" fill="#f59e0b"/>
+
+    <rect x="112" y="224" width="332" height="32" rx="4" fill="#0b0e14" stroke="#222a3a"/>
+    <rect x="172" y="226" width="150" height="28" fill="#f59e0b" fill-opacity="0.14"/>
+    <path d="M118 240 L176 240 L188 232 L198 248 L210 230 L222 250 L236 234 L250 245 L278 240 L300 233 L314 247 L334 240 L438 240" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linejoin="round"/>
+
+    <!-- Selection trim bracket & Playhead -->
+    <rect x="172" y="146" width="150" height="112" fill="none" stroke="#2dd4bf" stroke-width="1.5" rx="3"/>
+    <line x1="214" y1="142" x2="214" y2="262" stroke="#ffffff" stroke-width="2"/>
+    <circle cx="214" cy="142" r="4" fill="#ffffff"/>
+  </g>
+</svg>

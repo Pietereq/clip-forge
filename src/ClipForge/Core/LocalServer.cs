@@ -1,0 +1,821 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+
+namespace ClipForge.Core;
+
+public sealed class LocalServer : IDisposable
+{
+    private readonly HttpListener _listener = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly ConcurrentDictionary<Guid, WebSocket> _wsClients = new();
+    private readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
+
+    public int Port { get; }
+    public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+    public LibraryDb Db { get; }
+    public GameCatalog Catalog { get; }
+    public ClipScanner Scanner { get; }
+    public ClipRecorder Recorder { get; }
+    public WindhawkThemeWatcher ThemeWatcher { get; }
+
+    public Action<string, string, string?, string, string>? OnShowNativeToast { get; set; }
+    public Action<string>? OnHotkeyChanged { get; set; }
+
+    public LocalServer()
+    {
+        Port = FindFreePort(8765);
+        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+
+        Db = new LibraryDb();
+        Catalog = new GameCatalog();
+        Scanner = new ClipScanner(
+            Catalog,
+            Db,
+            onUpdated: () => Broadcast(new { type = "library_updated" }),
+            onNewClip: HandleNewClipDetected
+        );
+        Recorder = new ClipRecorder(
+            onClipSaved: _ => Scanner.ScheduleRescan(),
+            onStateChanged: st => Broadcast(new { type = "recorder_state", state = st })
+        );
+        ThemeWatcher = new WindhawkThemeWatcher(color =>
+        {
+            var cfg = ConfigStore.Load();
+            if (cfg.SyncWindhawkAccent) Broadcast(new { type = "accent_updated", color });
+        });
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        ThemeWatcher.Start();
+
+        Task.Run(() =>
+        {
+            MediaEngine.IsNvencAvailable();
+            Scanner.Scan();
+            Scanner.StartWatching();
+            Broadcast(new { type = "library_updated" });
+        });
+
+        // Silently check GitHub Releases for a newer version 3s after boot
+        Task.Run(async () =>
+        {
+            await Task.Delay(3000);
+            var upd = await UpdateService.CheckForUpdatesAsync();
+            if (upd.update_available)
+                Broadcast(new { type = "update_available", update = upd });
+        });
+
+        Task.Run(AcceptLoop);
+    }
+
+    private void HandleNewClipDetected(ClipInfo clip)
+    {
+        Broadcast(new { type = "new_clip", clip_id = clip.id, title = clip.title, game_name = clip.game_name });
+        var cfg = ConfigStore.Load();
+        if (cfg.ClipSoundEnabled)
+            Win32Helpers.PlayClipSavedChime();
+        if (!cfg.ToastNotifications) return;
+
+        string? thumb = MediaEngine.EnsureThumbnail(clip.path, clip.id, clip.duration);
+        string accent = GetActiveAccent(cfg);
+        OnShowNativeToast?.Invoke(clip.id, clip.game_name, thumb, clip.title, accent);
+    }
+
+    public string GetActiveAccent(AppConfig cfg)
+    {
+        string? wh = WindhawkThemeWatcher.ReadLiveArtColor();
+        if (cfg.SyncWindhawkAccent && !string.IsNullOrEmpty(wh)) return wh;
+        return cfg.ThemePreset switch
+        {
+            "carbon" => "#e2e8f0",
+            "midnight" => "#6366f1",
+            "graphite" => "#f59e0b",
+            "steel" => "#38bdf8",
+            _ => "#14b8a6"
+        };
+    }
+
+    public void Broadcast(object payload)
+    {
+        string json = JsonSerializer.Serialize(payload);
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        var seg = new ArraySegment<byte>(bytes);
+
+        foreach (var kv in _wsClients.ToArray())
+        {
+            if (kv.Value.State != WebSocketState.Open)
+            {
+                _wsClients.TryRemove(kv.Key, out _);
+                continue;
+            }
+            _ = Task.Run(async () =>
+            {
+                try { await kv.Value.SendAsync(seg, WebSocketMessageType.Text, true, CancellationToken.None); }
+                catch { _wsClients.TryRemove(kv.Key, out _); }
+            });
+        }
+    }
+
+    private async Task AcceptLoop()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            HttpListenerContext ctx;
+            try { ctx = await _listener.GetContextAsync(); }
+            catch { break; }
+            _ = Task.Run(() => HandleRequest(ctx));
+        }
+    }
+
+    private async Task HandleRequest(HttpListenerContext ctx)
+    {
+        var req = ctx.Request;
+        var res = ctx.Response;
+        string path = req.Url?.AbsolutePath ?? "/";
+        string method = req.HttpMethod.ToUpperInvariant();
+
+        try
+        {
+            if (path == "/ws" && req.IsWebSocketRequest)
+            {
+                await HandleWebSocket(ctx);
+                return;
+            }
+
+            if (method == "GET" && path == "/")
+            {
+                await SendFile(res, Path.Combine(AppPaths.WebDir, "index.html"), "text/html; charset=utf-8");
+                return;
+            }
+            if (method == "GET" && path.StartsWith("/static/"))
+            {
+                string rel = path[8..].Replace('/', Path.DirectorySeparatorChar);
+                string fp = Path.GetFullPath(Path.Combine(AppPaths.WebDir, rel));
+                if (!fp.StartsWith(Path.GetFullPath(AppPaths.WebDir), StringComparison.OrdinalIgnoreCase) || !File.Exists(fp))
+                {
+                    res.StatusCode = 404; res.Close(); return;
+                }
+                string ct = Path.GetExtension(fp).ToLowerInvariant() switch
+                {
+                    ".css" => "text/css; charset=utf-8",
+                    ".js" => "application/javascript; charset=utf-8",
+                    ".svg" => "image/svg+xml",
+                    ".png" => "image/png",
+                    _ => "application/octet-stream"
+                };
+                await SendFile(res, fp, ct);
+                return;
+            }
+
+            // ---------- API Routes ----------
+            if (method == "GET" && path == "/api/status")
+            {
+                var cfg = ConfigStore.Load();
+                string? wh = WindhawkThemeWatcher.ReadLiveArtColor();
+                await SendJson(res, new
+                {
+                    nvenc_available = MediaEngine.IsNvencAvailable(),
+                    ffmpeg_path = AppPaths.FfmpegExe,
+                    steam_detected = Catalog.SteamRoot != null,
+                    steam_games_indexed = Catalog.Count,
+                    watch_folders = cfg.WatchFolders,
+                    export_dir = cfg.ExportDir,
+                    recordings_dir = cfg.RecordingsDir,
+                    prefer_nvenc = cfg.PreferNvenc,
+                    auto_copy_clipboard = cfg.AutoCopyClipboard,
+                    toast_notifications = cfg.ToastNotifications,
+                    clip_sound_enabled = cfg.ClipSoundEnabled,
+                    start_with_windows = Win32Helpers.IsAutostartEnabled() || cfg.StartWithWindows,
+                    start_minimized_replay = cfg.StartMinimizedReplay,
+                    theme_preset = cfg.ThemePreset,
+                    ui_density = cfg.UiDensity,
+                    ui_corners = cfg.UiCorners,
+                    ui_scale = cfg.UiScale,
+                    app_version = UpdateService.CurrentVersion,
+                    github_repo = UpdateService.GitHubRepo,
+                    update_info = UpdateService.LastResult,
+                    sync_windhawk_accent = cfg.SyncWindhawkAccent,
+                    windhawk_color = wh,
+                    accent_color = GetActiveAccent(cfg),
+                    default_target_mb = cfg.DefaultTargetMb,
+                    recorder_config = cfg.Recorder,
+                    recorder_state = Recorder.Status()
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/config")
+            {
+                using var doc = await ReadJson(req);
+                var root = doc.RootElement;
+                var cfg = ConfigStore.Load();
+                if (root.TryGetProperty("prefer_nvenc", out var v1)) cfg.PreferNvenc = v1.GetBoolean();
+                if (root.TryGetProperty("auto_copy_clipboard", out var v2)) cfg.AutoCopyClipboard = v2.GetBoolean();
+                if (root.TryGetProperty("toast_notifications", out var v3)) cfg.ToastNotifications = v3.GetBoolean();
+                if (root.TryGetProperty("clip_sound_enabled", out var v3b)) cfg.ClipSoundEnabled = v3b.GetBoolean();
+                if (root.TryGetProperty("start_with_windows", out var v3c)) cfg.StartWithWindows = v3c.GetBoolean();
+                if (root.TryGetProperty("start_minimized_replay", out var v3d)) cfg.StartMinimizedReplay = v3d.GetBoolean();
+                if (root.TryGetProperty("start_with_windows", out _) || root.TryGetProperty("start_minimized_replay", out _))
+                    Win32Helpers.SetAutostart(cfg.StartWithWindows, cfg.StartMinimizedReplay);
+                if (root.TryGetProperty("theme_preset", out var v4) && v4.GetString() is string tp) cfg.ThemePreset = tp;
+                if (root.TryGetProperty("ui_density", out var v4b) && v4b.GetString() is string ud) cfg.UiDensity = ud;
+                if (root.TryGetProperty("ui_corners", out var v4c) && v4c.GetString() is string uc) cfg.UiCorners = uc;
+                if (root.TryGetProperty("ui_scale", out var v4d) && v4d.ValueKind == JsonValueKind.Number) cfg.UiScale = Math.Clamp(v4d.GetInt32(), 85, 115);
+                if (root.TryGetProperty("sync_windhawk_accent", out var v5)) cfg.SyncWindhawkAccent = v5.GetBoolean();
+                if (root.TryGetProperty("recorder", out var vRec) && vRec.ValueKind == JsonValueKind.Object)
+                {
+                    string oldHk = cfg.Recorder.Hotkey;
+                    ApplyRecorderPatch(cfg.Recorder, vRec);
+                    if (cfg.Recorder.Hotkey != oldHk) OnHotkeyChanged?.Invoke(cfg.Recorder.Hotkey);
+                }
+                ConfigStore.Save(cfg);
+                string acc = GetActiveAccent(cfg);
+                Broadcast(new { type = "accent_updated", color = acc, theme = cfg.ThemePreset });
+                await SendJson(res, new { ok = true, config = cfg, accent_color = acc });
+                return;
+            }
+
+            if (method == "GET" && path == "/api/update/check")
+            {
+                var upd = await UpdateService.CheckForUpdatesAsync();
+                if (upd.update_available) Broadcast(new { type = "update_available", update = upd });
+                await SendJson(res, upd);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/update/install")
+            {
+                var upd = UpdateService.LastResult ?? await UpdateService.CheckForUpdatesAsync();
+                if (string.IsNullOrEmpty(upd.download_url))
+                {
+                    res.StatusCode = 400;
+                    await SendJson(res, new { detail = "Brak pliku instalatora w najnowszym wydaniu GitHub" });
+                    return;
+                }
+                string setupPath = await UpdateService.DownloadInstallerAsync(
+                    upd.download_url,
+                    pct => Broadcast(new { type = "update_progress", percent = pct })
+                );
+                await SendJson(res, new { ok = true, installer_path = setupPath });
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(350);
+                    UpdateService.LaunchInstallerAndExit(setupPath);
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/sound/test")
+            {
+                Win32Helpers.PlayClipSavedChime();
+                await SendJson(res, new { ok = true });
+                return;
+            }
+
+            if (method == "DELETE" && path.StartsWith("/api/clips/") && !path.EndsWith("/meta"))
+            {
+                string cid = Uri.UnescapeDataString(path[11..]);
+                var clip = Scanner.GetClip(cid);
+                if (clip == null) { res.StatusCode = 404; res.Close(); return; }
+                bool moved = Win32Helpers.MoveToRecycleBin(clip.path);
+                if (!moved) { res.StatusCode = 500; await SendJson(res, new { detail = "Nie udało się przenieść pliku do Kosza" }); return; }
+                Scanner.Scan();
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, new { ok = true, deleted_id = cid });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/toast/test")
+            {
+                var cfg = ConfigStore.Load();
+                if (cfg.ClipSoundEnabled) Win32Helpers.PlayClipSavedChime();
+                var snap = Scanner.Snapshot();
+                string cid = "";
+                string gname = "Clip Forge";
+                string title = "Przykładowy klip — 1080p60 • 3 ścieżki audio";
+                string? thumb = null;
+                var firstClip = GetFirstClip();
+                if (firstClip != null)
+                {
+                    cid = firstClip.id;
+                    gname = firstClip.game_name;
+                    title = firstClip.title;
+                    thumb = MediaEngine.EnsureThumbnail(firstClip.path, firstClip.id, firstClip.duration);
+                }
+                OnShowNativeToast?.Invoke(cid, gname, thumb, title, GetActiveAccent(cfg));
+                await SendJson(res, new { ok = true });
+                return;
+            }
+
+            if (method == "GET" && path == "/api/library")
+            {
+                await SendJson(res, Scanner.Snapshot());
+                return;
+            }
+
+            if (method == "POST" && path == "/api/rescan")
+            {
+                Catalog.Refresh();
+                var snap = Scanner.Scan();
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, snap);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/folders/pick")
+            {
+                string? chosen = Win32Helpers.PickFolderDialog();
+                if (string.IsNullOrEmpty(chosen)) { await SendJson(res, new { ok = false, cancelled = true }); return; }
+                string full = Path.GetFullPath(chosen);
+                var cfg = ConfigStore.Load();
+                if (!cfg.WatchFolders.Any(f => string.Equals(f, full, StringComparison.OrdinalIgnoreCase)))
+                {
+                    cfg.WatchFolders.Add(full);
+                    ConfigStore.Save(cfg);
+                    Scanner.StartWatching();
+                    Scanner.Scan();
+                    Broadcast(new { type = "library_updated" });
+                }
+                await SendJson(res, new { ok = true, path = full, watch_folders = cfg.WatchFolders });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/folders/remove")
+            {
+                using var doc = await ReadJson(req);
+                string target = doc.RootElement.GetProperty("path").GetString() ?? "";
+                var cfg = ConfigStore.Load();
+                cfg.WatchFolders = cfg.WatchFolders.Where(f => !string.Equals(f, target, StringComparison.OrdinalIgnoreCase)).ToList();
+                ConfigStore.Save(cfg);
+                Scanner.StartWatching();
+                Scanner.Scan();
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, new { ok = true, watch_folders = cfg.WatchFolders });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/user-folders")
+            {
+                using var doc = await ReadJson(req);
+                string name = doc.RootElement.GetProperty("name").GetString() ?? "";
+                string color = doc.RootElement.TryGetProperty("color", out var c) ? c.GetString() ?? "#14b8a6" : "#14b8a6";
+                var f = Db.CreateFolder(name, color);
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, new { ok = true, folder = f, folders = Db.ListFolders() });
+                return;
+            }
+
+            if (method == "DELETE" && path.StartsWith("/api/user-folders/"))
+            {
+                string fid = Uri.UnescapeDataString(path[18..]);
+                Db.DeleteFolder(fid);
+                Scanner.Scan();
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, new { ok = true, folders = Db.ListFolders() });
+                return;
+            }
+
+            if (method == "PATCH" && path.StartsWith("/api/clips/") && path.EndsWith("/meta"))
+            {
+                string cid = path[11..^5];
+                if (Scanner.GetClip(cid) == null) { res.StatusCode = 404; res.Close(); return; }
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                string? title = r.TryGetProperty("custom_title", out var p1) && p1.ValueKind == JsonValueKind.String ? p1.GetString() : null;
+                string? desc = r.TryGetProperty("description", out var p2) && p2.ValueKind == JsonValueKind.String ? p2.GetString() : null;
+                bool? fav = r.TryGetProperty("favorite", out var p3) && p3.ValueKind is JsonValueKind.True or JsonValueKind.False ? p3.GetBoolean() : null;
+                bool hasFolder = r.TryGetProperty("folder_id", out var p4);
+                string? fid = hasFolder && p4.ValueKind == JsonValueKind.String ? p4.GetString() : null;
+                string? gameOv = r.TryGetProperty("game_override", out var p5) && p5.ValueKind == JsonValueKind.String ? p5.GetString() : null;
+
+                var updated = Db.UpdateClipMeta(cid, title, desc, fav, hasFolder, fid, gameOv);
+                var snap = Scanner.Scan();
+                Broadcast(new { type = "library_updated" });
+                await SendJson(res, new { ok = true, meta = updated, library = snap });
+                return;
+            }
+
+            // Covers
+            if (method == "GET" && path.StartsWith("/api/covers/"))
+            {
+                var segs = path[12..].Split('/');
+                if (segs.Length == 2)
+                {
+                    var g = Scanner.GetGame(segs[0]);
+                    string? fp = segs[1] switch
+                    {
+                        "hero" => g?.CoverHeroPath,
+                        "header" => g?.CoverHeaderPath,
+                        _ => g?.CoverPortraitPath
+                    } ?? g?.CoverPortraitPath ?? g?.CoverHeaderPath ?? g?.CoverHeroPath;
+                    if (fp != null && File.Exists(fp))
+                    {
+                        res.Headers["Cache-Control"] = "public, max-age=86400";
+                        await SendFile(res, fp, "image/jpeg");
+                        return;
+                    }
+                }
+                res.StatusCode = 404; res.Close(); return;
+            }
+
+            // Clip Media Endpoints: /api/clips/{id}/thumb | stream | audio/{idx} | peaks/{idx}
+            if (method == "GET" && path.StartsWith("/api/clips/"))
+            {
+                var parts = path[11..].Split('/');
+                if (parts.Length >= 2)
+                {
+                    var clip = Scanner.GetClip(parts[0]);
+                    if (clip == null) { res.StatusCode = 404; res.Close(); return; }
+
+                    if (parts[1] == "thumb")
+                    {
+                        string? thumb = MediaEngine.EnsureThumbnail(clip.path, clip.id, clip.duration);
+                        if (thumb != null && File.Exists(thumb))
+                        {
+                            res.Headers["Cache-Control"] = "public, max-age=3600";
+                            await SendFile(res, thumb, "image/jpeg");
+                            return;
+                        }
+                    }
+                    else if (parts[1] == "stream")
+                    {
+                        string ct = Path.GetExtension(clip.path).ToLowerInvariant() switch
+                        {
+                            ".webm" => "video/webm",
+                            ".mkv" => "video/x-matroska",
+                            ".mov" => "video/quicktime",
+                            _ => "video/mp4"
+                        };
+                        await SendFileRange(req, res, clip.path, ct);
+                        return;
+                    }
+                    else if (parts[1] == "audio" && parts.Length == 3 && int.TryParse(parts[2], out int aIdx))
+                    {
+                        string? tp = MediaEngine.EnsureAudioTrack(clip.path, clip.id, aIdx);
+                        if (tp != null && File.Exists(tp))
+                        {
+                            await SendFileRange(req, res, tp, "audio/mp4");
+                            return;
+                        }
+                    }
+                    else if (parts[1] == "peaks" && parts.Length == 3 && int.TryParse(parts[2], out int pIdx))
+                    {
+                        var peaks = MediaEngine.EnsureAudioPeaks(clip.path, clip.id, pIdx, 260);
+                        await SendJson(res, new { index = pIdx, peaks });
+                        return;
+                    }
+                }
+                res.StatusCode = 404; res.Close(); return;
+            }
+
+            // Recorder Sources with Live Window & Monitor Thumbnails (Screenshot 1!)
+            if (method == "GET" && path == "/api/recorder/sources")
+            {
+                bool previews = req.QueryString["previews"] != "0";
+                var monitors = WindowPreviewer.CaptureMonitors(previews);
+                var windows = WindowPreviewer.CaptureWindows(previews, 16);
+                var apps = WasapiEngine.ListAudioApps(excludeSystemNoise: false);
+                var mics = WasapiEngine.ListMicrophones();
+                var cfg = ConfigStore.Load();
+                await SendJson(res, new
+                {
+                    monitors,
+                    windows,
+                    audio_apps = apps,
+                    microphones = mics,
+                    config = cfg.Recorder,
+                    state = Recorder.Status()
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/recorder/start")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                string mode = r.TryGetProperty("mode", out var pm) ? pm.GetString() ?? "replay" : "replay";
+                var cfg = ConfigStore.Load();
+                var manualApps = new List<AudioAppItem>();
+
+                if (r.TryGetProperty("settings", out var sEl) && sEl.ValueKind == JsonValueKind.Object)
+                {
+                    string oldHk = cfg.Recorder.Hotkey;
+                    ApplyRecorderPatch(cfg.Recorder, sEl);
+                    if (cfg.Recorder.Hotkey != oldHk) OnHotkeyChanged?.Invoke(cfg.Recorder.Hotkey);
+
+                    if (sEl.TryGetProperty("selected_audio_apps", out var saEl) && saEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in saEl.EnumerateArray())
+                        {
+                            manualApps.Add(new AudioAppItem
+                            {
+                                pid = item.TryGetProperty("pid", out var pidEl) ? pidEl.GetUInt32() : 0,
+                                process = item.TryGetProperty("process", out var prEl) ? prEl.GetString() ?? "" : "",
+                                name = item.TryGetProperty("name", out var nmEl) ? nmEl.GetString() ?? "" : ""
+                            });
+                        }
+                    }
+                }
+                ConfigStore.Save(cfg);
+                var st = Recorder.Start(mode, cfg.Recorder, manualApps);
+                await SendJson(res, new { ok = true, state = st });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/recorder/save-replay")
+            {
+                int? customSecs = null;
+                try
+                {
+                    using var doc = await ReadJson(req);
+                    if (doc.RootElement.TryGetProperty("custom_seconds", out var cs) && cs.ValueKind == JsonValueKind.Number)
+                        customSecs = cs.GetInt32();
+                }
+                catch { }
+                var (outPath, fileName) = Recorder.SaveReplayClip(customSecs);
+                await SendJson(res, new { ok = true, path = outPath, filename = fileName });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/recorder/stop")
+            {
+                var st = Recorder.Stop();
+                await SendJson(res, new { ok = true, state = st });
+                return;
+            }
+
+            // Plan & Compress
+            if (method == "POST" && path == "/api/plan")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                var clip = Scanner.GetClip(r.GetProperty("clip_id").GetString() ?? "");
+                if (clip == null) { res.StatusCode = 404; res.Close(); return; }
+                var cfg = ConfigStore.Load();
+                double start = r.GetProperty("start").GetDouble();
+                double end = r.GetProperty("end").GetDouble();
+                double targetMb = r.TryGetProperty("target_mb", out var tm) ? tm.GetDouble() : 10.0;
+                string fmt = r.TryGetProperty("output_format", out var of) ? of.GetString() ?? "mp4" : "mp4";
+                string ar = r.TryGetProperty("aspect_ratio", out var arp) ? arp.GetString() ?? "original" : "original";
+                bool mute = r.TryGetProperty("mute_audio", out var ma) && ma.GetBoolean();
+                int? maxH = r.TryGetProperty("max_height", out var mh) && mh.ValueKind == JsonValueKind.Number ? mh.GetInt32() : null;
+                int? maxFps = r.TryGetProperty("max_fps", out var mf) && mf.ValueKind == JsonValueKind.Number ? mf.GetInt32() : null;
+
+                var plan = CompressorEngine.ComputePlan(end - start, clip.width, clip.height, clip.fps, clip.has_audio, targetMb, fmt, ar, mute, maxH, maxFps, cfg.PreferNvenc);
+                await SendJson(res, plan);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/compress")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                var clip = Scanner.GetClip(r.GetProperty("clip_id").GetString() ?? "");
+                if (clip == null) { res.StatusCode = 404; res.Close(); return; }
+
+                var cfg = ConfigStore.Load();
+                double start = Math.Max(0, r.GetProperty("start").GetDouble());
+                double end = Math.Min(clip.duration > 0 ? clip.duration : r.GetProperty("end").GetDouble(), r.GetProperty("end").GetDouble());
+                double targetMb = r.TryGetProperty("target_mb", out var tm) ? tm.GetDouble() : 10.0;
+                string fmt = r.TryGetProperty("output_format", out var of) ? of.GetString() ?? "mp4" : "mp4";
+                string ar = r.TryGetProperty("aspect_ratio", out var arp) ? arp.GetString() ?? "original" : "original";
+                double cropX = r.TryGetProperty("crop_x", out var cx) ? cx.GetDouble() : 0.5;
+                bool mute = r.TryGetProperty("mute_audio", out var ma) && ma.GetBoolean();
+                bool copyClip = !r.TryGetProperty("copy_to_clipboard", out var cp) || cp.GetBoolean();
+                int? maxH = r.TryGetProperty("max_height", out var mh) && mh.ValueKind == JsonValueKind.Number ? mh.GetInt32() : null;
+                int? maxFps = r.TryGetProperty("max_fps", out var mf) && mf.ValueKind == JsonValueKind.Number ? mf.GetInt32() : null;
+
+                var trackMix = r.TryGetProperty("track_mix", out var tmx) && tmx.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<TrackMixItem>>(tmx.GetRawText(), _json) ?? new() : new();
+                var muteSegs = r.TryGetProperty("mute_segments", out var ms) && ms.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<MuteSegmentItem>>(ms.GetRawText(), _json) ?? new() : new();
+
+                string jobId = Guid.NewGuid().ToString("N")[..10];
+                var result = CompressorEngine.Compress(
+                    clip.path, cfg.ExportDir, clip.game_name, start, end,
+                    clip.width, clip.height, clip.fps, clip.has_audio, clip.audio_tracks.Count,
+                    targetMb, fmt, ar, cropX, mute, trackMix, muteSegs, maxH, maxFps, cfg.PreferNvenc,
+                    (pct, stage) => Broadcast(new { type = "compress_progress", job_id = jobId, clip_id = clip.id, percent = Math.Round(pct, 1), stage })
+                );
+
+                bool copied = copyClip && Win32Helpers.CopyFileToClipboard(result.output_path);
+                var entry = new ExportHistoryEntry
+                {
+                    id = jobId,
+                    clip_id = clip.id,
+                    game_name = clip.game_name,
+                    source_title = clip.title,
+                    output_path = result.output_path,
+                    filename = result.filename,
+                    size_bytes = result.size_bytes,
+                    size_mb = result.size_mb,
+                    target_mb = targetMb,
+                    format = result.plan.output_format,
+                    duration = Math.Round(Math.Max(end - start, 0.5), 2),
+                    elapsed_sec = result.elapsed_sec,
+                    encoder = result.plan.encoder,
+                    resolution = $"{result.plan.out_width}×{result.plan.out_height}@{result.plan.out_fps}",
+                    video_kbps = result.plan.video_kbps,
+                    copied = copied,
+                    created_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0
+                };
+                var history = Db.AddExport(entry);
+                await SendJson(res, new { ok = true, copied_to_clipboard = copied, export = entry, result, history });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/clipboard/copy")
+            {
+                using var doc = await ReadJson(req);
+                string fp = doc.RootElement.GetProperty("path").GetString() ?? "";
+                bool ok = Win32Helpers.CopyFileToClipboard(fp);
+                await SendJson(res, new { ok, path = fp });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/explorer/reveal")
+            {
+                using var doc = await ReadJson(req);
+                string fp = doc.RootElement.GetProperty("path").GetString() ?? "";
+                bool ok = Win32Helpers.RevealInExplorer(fp);
+                await SendJson(res, new { ok });
+                return;
+            }
+
+            res.StatusCode = 404;
+            res.Close();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                res.StatusCode = 500;
+                await SendJson(res, new { detail = ex.Message });
+            }
+            catch { }
+        }
+    }
+
+    private ClipInfo? GetFirstClip()
+    {
+        var json = JsonSerializer.Serialize(Scanner.Snapshot());
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("clips", out var arr) && arr.GetArrayLength() > 0)
+        {
+            string? id = arr[0].GetProperty("id").GetString();
+            if (id != null) return Scanner.GetClip(id);
+        }
+        return null;
+    }
+
+    private static void ApplyRecorderPatch(RecorderConfig rec, JsonElement el)
+    {
+        if (el.TryGetProperty("capture_mode", out var p1) && p1.GetString() is string cm) rec.CaptureMode = cm;
+        if (el.TryGetProperty("monitor_index", out var p2)) rec.MonitorIndex = p2.GetInt32();
+        if (el.TryGetProperty("window_title", out var p3) && p3.GetString() is string wt) rec.WindowTitle = wt;
+        if (el.TryGetProperty("window_hwnd", out var p4) && p4.ValueKind == JsonValueKind.Number) rec.WindowHwnd = p4.GetInt64();
+        if (el.TryGetProperty("resolution", out var p5) && p5.GetString() is string rv) rec.Resolution = rv;
+        if (el.TryGetProperty("fps", out var p6)) rec.Fps = p6.GetInt32();
+        if (el.TryGetProperty("quality", out var p7) && p7.GetString() is string qv) rec.Quality = qv;
+        if (el.TryGetProperty("buffer_seconds", out var p8)) rec.BufferSeconds = Math.Clamp(p8.GetInt32(), 30, 1800);
+        if (el.TryGetProperty("hotkey", out var p9) && p9.GetString() is string hk) rec.Hotkey = hk;
+        if (el.TryGetProperty("auto_capture_all_apps", out var p10)) rec.AutoCaptureAllApps = p10.GetBoolean();
+        if (el.TryGetProperty("capture_system_audio", out var p11)) rec.CaptureSystemAudio = p11.GetBoolean();
+        if (el.TryGetProperty("capture_mic", out var p12)) rec.CaptureMic = p12.GetBoolean();
+        if (el.TryGetProperty("mic_device_id", out var p13) && p13.GetString() is string md) rec.MicDeviceId = md;
+        if (el.TryGetProperty("audio_apps", out var p14) && p14.ValueKind == JsonValueKind.Array)
+            rec.AudioApps = p14.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToList();
+    }
+
+    private async Task HandleWebSocket(HttpListenerContext ctx)
+    {
+        var wsCtx = await ctx.AcceptWebSocketAsync(null);
+        var ws = wsCtx.WebSocket;
+        Guid id = Guid.NewGuid();
+        _wsClients[id] = ws;
+        var buf = new byte[1024];
+        try
+        {
+            while (ws.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+            {
+                var res = await ws.ReceiveAsync(buf, _cts.Token);
+                if (res.MessageType == WebSocketMessageType.Close) break;
+            }
+        }
+        catch { }
+        finally
+        {
+            _wsClients.TryRemove(id, out _);
+            try { ws.Dispose(); } catch { }
+        }
+    }
+
+    private static async Task<JsonDocument> ReadJson(HttpListenerRequest req)
+    {
+        using var sr = new StreamReader(req.InputStream, Encoding.UTF8);
+        string body = await sr.ReadToEndAsync();
+        return JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+    }
+
+    private static async Task SendJson(HttpListenerResponse res, object obj)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj));
+        res.ContentType = "application/json; charset=utf-8";
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes);
+        res.Close();
+    }
+
+    private static async Task SendFile(HttpListenerResponse res, string path, string contentType)
+    {
+        byte[] bytes = await File.ReadAllBytesAsync(path);
+        res.ContentType = contentType;
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes);
+        res.Close();
+    }
+
+    private static async Task SendFileRange(HttpListenerRequest req, HttpListenerResponse res, string path, string contentType)
+    {
+        if (!File.Exists(path)) { res.StatusCode = 404; res.Close(); return; }
+        long fileLen = new FileInfo(path).Length;
+        string? range = req.Headers["Range"];
+        res.Headers["Accept-Ranges"] = "bytes";
+        res.ContentType = contentType;
+
+        long start = 0, end = fileLen - 1;
+        if (!string.IsNullOrEmpty(range) && range.StartsWith("bytes="))
+        {
+            var parts = range[6..].Split('-');
+            if (!string.IsNullOrEmpty(parts[0])) long.TryParse(parts[0], out start);
+            if (parts.Length > 1 && !string.IsNullOrEmpty(parts[1])) long.TryParse(parts[1], out end);
+            else end = Math.Min(start + 4 * 1024 * 1024 - 1, fileLen - 1);
+            end = Math.Min(end, fileLen - 1);
+            if (start >= fileLen || start > end)
+            {
+                res.StatusCode = 416;
+                res.Headers["Content-Range"] = $"bytes */{fileLen}";
+                res.Close();
+                return;
+            }
+            res.StatusCode = 206;
+            res.Headers["Content-Range"] = $"bytes {start}-{end}/{fileLen}";
+        }
+
+        long length = end - start + 1;
+        res.ContentLength64 = length;
+
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            fs.Seek(start, SeekOrigin.Begin);
+            byte[] buf = new byte[128 * 1024];
+            long remaining = length;
+            while (remaining > 0)
+            {
+                int read = await fs.ReadAsync(buf.AsMemory(0, (int)Math.Min(buf.Length, remaining)));
+                if (read <= 0) break;
+                await res.OutputStream.WriteAsync(buf.AsMemory(0, read));
+                remaining -= read;
+            }
+        }
+        catch { }
+        finally
+        {
+            try { res.Close(); } catch { }
+        }
+    }
+
+    private static int FindFreePort(int preferred)
+    {
+        for (int p = preferred; p < preferred + 40; p++)
+        {
+            try
+            {
+                var l = new TcpListener(IPAddress.Loopback, p);
+                l.Start();
+                l.Stop();
+                return p;
+            }
+            catch { }
+        }
+        return 8799;
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { _listener.Stop(); _listener.Close(); } catch { }
+        ThemeWatcher.Dispose();
+        Recorder.Dispose();
+        Scanner.Dispose();
+    }
+}

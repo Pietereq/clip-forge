@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="pl" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clip Forge</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Left Sidebar (hidden automatically in full-focus Editor mode) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none">
+            <rect width="24" height="24" rx="6" fill="var(--accent)"/>
+            <path d="M13.5 4.5L7.5 13H12L10.5 19.5L16.5 11H12L13.5 4.5Z" fill="#0a0c10"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <span class="brand-name">Clip Forge</span>
+          <span class="brand-sub" id="accentSubLabel">NVENC Studio</span>
+        </div>
+      </div>
+
+      <!-- Compact Live Recorder Status Bar -->
+      <div class="rec-pill" id="recorderPill">
+        <span class="rec-pill-dot" id="recPillDot"></span>
+        <div class="rec-pill-text">
+          <strong id="recPillTitle">Rejestrator gotowy</strong>
+          <span id="recPillSub">Alt+F10 • Auto-Audio</span>
+        </div>
+        <button class="rec-pill-btn hidden" id="btnPillSaveReplay" type="button">Zapisz</button>
+      </div>
+
+      <nav class="nav-group">
+        <button class="nav-btn active" id="navAllClips" type="button">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Wszystkie klipy</span>
+          <span class="count-tag" id="allClipsCount">0</span>
+        </button>
+        <button class="nav-btn" id="navFavorites" type="button">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9L12 2.5z"/></svg>
+          <span>Ulubione</span>
+          <span class="count-tag" id="favClipsCount">0</span>
+        </button>
+        <button class="nav-btn" id="navRecorder" type="button">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+          <span>Nagrywanie</span>
+          <span class="live-badge hidden" id="navRecBadge">LIVE</span>
+        </button>
+      </nav>
+
+      <!-- Custom Folders -->
+      <div class="sidebar-label">
+        <span>FOLDERY</span>
+        <button class="text-action" id="btnNewUserFolder" type="button">+ Nowy</button>
+      </div>
+      <div class="user-folders-list" id="userFoldersList"></div>
+
+      <!-- Games -->
+      <div class="sidebar-label">
+        <span>BIBLIOTEKA GIER</span>
+        <span class="muted-tag" id="steamStatusPill">0</span>
+      </div>
+      <div class="games-list" id="gamesList"></div>
+
+      <!-- Subtle GitHub Update Available Banner (shown only when newer release exists) -->
+      <div class="update-banner hidden" id="sidebarUpdateBanner">
+        <div class="update-banner-top">
+          <span class="update-dot"></span>
+          <strong id="sidebarUpdateTitle">Aktualizacja v2.1.0</strong>
+        </div>
+        <button class="btn-primary btn-xs" id="btnSidebarInstallUpdate" type="button" style="width:100%">Pobierz i zainstaluj</button>
+      </div>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <button class="foot-btn" id="btnOpenSettings" type="button">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+          Ustawienia
+        </button>
+        <button class="foot-btn" id="btnOpenHistory" type="button">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          Eksporty
+          <span class="count-tag" id="historyCount">0</span>
+        </button>
+        <button class="foot-btn icon-only" id="btnRescan" type="button" title="Odśwież bibliotekę">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="main-stage">
+      <!-- ==================== 1. GALLERY VIEW ==================== -->
+      <section class="gallery-view" id="galleryView">
+        <div class="gallery-head" id="galleryHead">
+          <div class="gallery-head-left">
+            <h1 class="gallery-title" id="galleryTitle">Wszystkie klipy</h1>
+            <span class="gallery-sub" id="gallerySub">0 klipów • 0 MB</span>
+          </div>
+        </div>
+
+        <div class="game-hero hidden" id="gameHero">
+          <div class="game-hero-bg" id="gameHeroBg"></div>
+          <div class="game-hero-content">
+            <div class="game-hero-cover" id="gameHeroCover"></div>
+            <div class="game-hero-meta">
+              <span class="eyebrow" id="gameHeroEyebrow">BIBLIOTEKA</span>
+              <h2 id="gameHeroTitle">Gra</h2>
+              <div class="hero-stats" id="gameHeroStats">0 klipów</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="search-field">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="searchInput" placeholder="Szukaj po nazwie, opisie lub grze..." autocomplete="off" />
+          </div>
+
+          <div class="segmented-sm" id="sourceFilterPills">
+            <button class="seg-sm active" data-source="ALL" type="button">Wszystkie</button>
+            <button class="seg-sm" data-source="SteelSeries" type="button">SteelSeries</button>
+            <button class="seg-sm" data-source="Clip Forge" type="button">Clip Forge</button>
+            <button class="seg-sm" data-source="ShadowPlay" type="button">ShadowPlay</button>
+            <button class="seg-sm" data-source="OBS" type="button">OBS</button>
+          </div>
+
+          <select class="select-ctrl" id="sortSelect" aria-label="Sortowanie">
+            <option value="newest">Data: najnowsze</option>
+            <option value="oldest">Data: najstarsze</option>
+            <option value="largest">Rozmiar: największe</option>
+            <option value="longest">Czas: najdłuższe</option>
+          </select>
+
+          <button class="icon-btn" id="btnTopSettings" type="button" title="Ustawienia">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+          </button>
+        </div>
+
+        <div class="clips-grid" id="clipsGrid"></div>
+
+        <div class="empty-state hidden" id="emptyState">
+          <svg class="empty-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/></svg>
+          <h3>Brak klipów w tym widoku</h3>
+          <p>Uruchom bufor Replay w zakładce Nagrywanie lub dodaj folder z nagraniami w Ustawieniach.</p>
+          <div class="empty-actions">
+            <button class="btn-primary" id="btnEmptyGoRecorder" type="button">Przejdź do Nagrywania</button>
+            <button class="btn-secondary" id="btnEmptyOpenSettings" type="button">Ustawienia</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. RECORDER VIEW (DISCORD VISUAL PICKER) ==================== -->
+      <section class="recorder-view hidden" id="recorderView">
+        <div class="recorder-top">
+          <!-- Discord-style 2-Tab Picker Bar: Aplikacje | Cały ekran -->
+          <div class="picker-tabs" id="recPickerTabs">
+            <button class="picker-tab active" data-tab="window" type="button">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+              Aplikacje
+            </button>
+            <button class="picker-tab" data-tab="screen" type="button">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              Cały ekran
+            </button>
+          </div>
+          <button class="btn-secondary" id="btnRefreshRecSources" type="button">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+            Odśwież podglądy
+          </button>
+        </div>
+
+        <!-- Live Visual Preview Grid (Windows or Monitors — exact Screenshot 1 layout!) -->
+        <div class="source-preview-grid" id="sourcePreviewGrid"></div>
+
+        <!-- Bottom Compact Recording & Auto-Audio Configuration Strip -->
+        <div class="recorder-deck">
+          <div class="deck-col">
+            <div class="deck-heading">Parametry wideo i bufora</div>
+            <div class="deck-row-3">
+              <div class="field-grp">
+                <label>Rozdzielczość</label>
+                <select id="recResolution" class="select-ctrl">
+                  <option value="720p">720p</option>
+                  <option value="1080p" selected>1080p</option>
+                  <option value="1440p">1440p</option>
+                  <option value="native">Natywna / 4K</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label>FPS</label>
+                <select id="recFps" class="select-ctrl">
+                  <option value="60" selected>60 fps</option>
+                  <option value="30">30 fps</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label>Skrót / przycisk klipu</label>
+                <button type="button" id="recHotkeyBtn" class="hotkey-btn" title="Kliknij i wciśnij dowolny klawisz, kombinację lub przycisk myszy (Mouse4/Mouse5)">
+                  <span id="recHotkeyLabel">Alt+F10</span>
+                  <small>Zmień</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="field-grp">
+              <label>Preset jakości</label>
+              <div class="segmented-5" id="recQualityPills">
+                <button class="seg-q" data-q="low" type="button">Niskie</button>
+                <button class="seg-q" data-q="medium" type="button">Średnie</button>
+                <button class="seg-q" data-q="high" type="button">Wysokie</button>
+                <button class="seg-q active" data-q="very_high" type="button">B. wysokie</button>
+                <button class="seg-q" data-q="ultra" type="button">Ultra</button>
+              </div>
+            </div>
+
+            <div class="field-grp">
+              <div class="label-between">
+                <label>Długość klipu (bufor Replay)</label>
+                <span class="mono-val" id="recBufferLabel">1 min (60 s)</span>
+              </div>
+              <input type="range" id="recBufferSlider" min="30" max="1800" step="30" value="60" class="slider" />
+              <div class="chip-row" id="recBufferChips">
+                <button class="chip" data-sec="30" type="button">30s</button>
+                <button class="chip active" data-sec="60" type="button">1 min</button>
+                <button class="chip" data-sec="120" type="button">2 min</button>
+                <button class="chip" data-sec="300" type="button">5 min</button>
+                <button class="chip" data-sec="600" type="button">10 min</button>
+                <button class="chip" data-sec="1800" type="button">30 min</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-col">
+            <div class="deck-heading">Ścieżki audio (niezależny mikser w edytorze)</div>
+
+            <!-- Default Automatic Per-App Capture Toggle (Point 3!) -->
+            <label class="switch-row featured-switch">
+              <input type="checkbox" id="recAutoApps" checked />
+              <span class="switch-ui"></span>
+              <div>
+                <strong>Domyślne: przechwytuj wszystkie aktywne aplikacje osobno</strong>
+                <small id="recAutoAppsHint">Każda używana aplikacja (gra, Discord, Spotify...) dostanie własny suwak 0–200% w edytorze.</small>
+              </div>
+            </label>
+
+            <!-- Active apps preview / manual selector -->
+            <div class="apps-audio-panel" id="recAppsPanel">
+              <div class="label-between">
+                <span class="tiny-label" id="recAppsModeLabel">Wykryte aktywne aplikacje audio</span>
+                <span class="tiny-label" id="recAppsCount">0</span>
+              </div>
+              <div class="apps-audio-chips" id="recAudioAppsList"></div>
+            </div>
+
+            <div class="deck-row-2">
+              <label class="switch-row">
+                <input type="checkbox" id="recCaptureMic" checked />
+                <span class="switch-ui"></span>
+                <span>Nagrywaj mikrofon</span>
+              </label>
+              <select id="recMicSelect" class="select-ctrl"></select>
+            </div>
+
+            <!-- Live Action Footer -->
+            <div class="rec-controls-bar" id="recIdleControls">
+              <button class="btn-primary btn-lg" id="btnStartReplay" type="button">Włącz bufor Replay</button>
+              <button class="btn-secondary btn-lg" id="btnStartDirect" type="button">Nagrywaj plik</button>
+            </div>
+
+            <div class="rec-active-bar hidden" id="recLivePanel">
+              <div class="rec-active-left">
+                <span class="rec-live-dot"></span>
+                <div>
+                  <strong id="recLiveStatusText">Bufor Replay aktywny</strong>
+                  <div class="rec-tracks-inline" id="recLiveTracks"></div>
+                </div>
+                <span class="mono-val" id="recLiveTimer">00:00</span>
+              </div>
+              <div class="rec-active-actions">
+                <button class="btn-primary" id="btnSaveReplayNow" type="button">Zapisz klip</button>
+                <button class="btn-danger" id="btnStopRecorder" type="button">Zatrzymaj</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. PRO NLE EDITOR VIEW (STEELSERIES GG STYLE — SCREENSHOT 2!) ==================== -->
+      <section class="editor-view hidden" id="editorView">
+        <!-- Top Metadata Bar (Screenshot 2 exact style) -->
+        <header class="nle-topbar">
+          <div class="nle-top-left">
+            <button class="icon-btn" id="btnBackToGallery" type="button" title="Wróć do biblioteki (Esc)">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <div class="nle-meta-strip">
+              <span class="meta-item"><span class="meta-k">Utworzono:</span> <strong id="metaCreated">—</strong></span>
+              <span class="meta-item"><span class="meta-k">Jakość:</span> <strong id="metaQuality">—</strong></span>
+              <span class="meta-item"><span class="meta-k">Rozmiar:</span> <strong id="metaSize">—</strong></span>
+              <span class="meta-item path-item"><span class="meta-k">Lokalizacja:</span> <button class="link-path" id="btnRevealOriginal" type="button">—</button></span>
+            </div>
+          </div>
+          <div class="nle-top-right">
+            <button class="icon-btn" id="btnEditorSettings" type="button" title="Ustawienia">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+            </button>
+            <button class="icon-btn" id="btnCloseEditorX" type="button" title="Zamknij edytor (Esc)">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Upper Split: Video Canvas + Right Inspector -->
+        <div class="nle-upper">
+          <div class="nle-video-stage paused" id="videoStage">
+            <div class="video-wrapper" id="videoWrapper">
+              <video id="videoPlayer" playsinline preload="metadata"></video>
+              <div class="crop-overlay hidden" id="cropOverlay">
+                <div class="crop-shade-left" id="cropShadeLeft"></div>
+                <div class="crop-box" id="cropBox" title="Przeciągnij kadr poziomo">
+                  <span class="crop-badge" id="cropBadge">9:16</span>
+                </div>
+                <div class="crop-shade-right" id="cropShadeRight"></div>
+              </div>
+            </div>
+            <div class="stage-play-indicator" id="videoOverlayPlay">
+              <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="8 5 19 12 8 19"/></svg>
+            </div>
+          </div>
+
+          <!-- Right Inspector Sidebar (Screenshot 2 exact style!) -->
+          <aside class="nle-inspector">
+            <!-- Section 1: ROZMIAR PŁÓTNA -->
+            <details class="insp-section" open>
+              <summary class="insp-summary">
+                <span>ROZMIAR PŁÓTNA</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </summary>
+              <div class="insp-body">
+                <div class="aspect-grid" id="aspectCards">
+                  <button class="aspect-card active" data-aspect="original" type="button">
+                    <span class="ar-box ar-16-9"></span>
+                    <span>Oryginał</span>
+                  </button>
+                  <button class="aspect-card" data-aspect="9:16" type="button">
+                    <span class="ar-box ar-9-16"></span>
+                    <span>9:16</span>
+                  </button>
+                  <button class="aspect-card" data-aspect="1:1" type="button">
+                    <span class="ar-box ar-1-1"></span>
+                    <span>1:1</span>
+                  </button>
+                  <button class="aspect-card" data-aspect="4:5" type="button">
+                    <span class="ar-box ar-4-5"></span>
+                    <span>4:5</span>
+                  </button>
+                </div>
+                <div class="field-grp hidden" id="cropSliderGroup" style="margin-top:8px;">
+                  <div class="label-between">
+                    <label>Pozycja kadru</label>
+                    <span class="mono-val" id="cropXLabel">50%</span>
+                  </div>
+                  <input type="range" id="optCropX" min="0" max="100" value="50" class="slider" />
+                </div>
+              </div>
+            </details>
+
+            <!-- Section 2: SZCZEGÓŁY KLIPU -->
+            <details class="insp-section" open>
+              <summary class="insp-summary">
+                <span>SZCZEGÓŁY KLIPU</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </summary>
+              <div class="insp-body">
+                <div class="field-grp">
+                  <div class="label-between">
+                    <label for="metaTitleInput">Tytuł</label>
+                    <button class="star-inline" id="btnEditorStar" type="button" title="Ulubione">
+                      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9L12 2.5z"/></svg>
+                    </button>
+                  </div>
+                  <input type="text" id="metaTitleInput" class="input-ctrl" placeholder="Nazwa klipu" />
+                </div>
+
+                <div class="deck-row-2">
+                  <div class="field-grp">
+                    <label for="editorFolderSelect">Folder</label>
+                    <select id="editorFolderSelect" class="select-ctrl"><option value="">Brak</option></select>
+                  </div>
+                  <div class="field-grp">
+                    <label for="metaGameInput">Gra</label>
+                    <input type="text" id="metaGameInput" class="input-ctrl" list="steamGamesDatalist" placeholder="Nazwa gry" />
+                    <datalist id="steamGamesDatalist"></datalist>
+                  </div>
+                </div>
+
+                <div class="field-grp">
+                  <label for="metaDescInput">Opis</label>
+                  <textarea id="metaDescInput" class="textarea-ctrl" rows="2" placeholder="Wpisz opis tutaj..."></textarea>
+                </div>
+              </div>
+            </details>
+
+            <!-- Section 3: EKSPORT I KOMPRESJA -->
+            <details class="insp-section" open>
+              <summary class="insp-summary">
+                <span>EKSPORT I DISCORD</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </summary>
+              <div class="insp-body">
+                <div class="deck-row-2">
+                  <div class="field-grp">
+                    <label for="optFormat">Format</label>
+                    <select id="optFormat" class="select-ctrl">
+                      <option value="mp4" selected>MP4 (H.264)</option>
+                      <option value="webm">WebM (VP9)</option>
+                      <option value="mkv">MKV</option>
+                      <option value="gif">GIF</option>
+                    </select>
+                  </div>
+                  <div class="field-grp" id="targetLimitGroup">
+                    <label for="optTargetPreset">Limit rozmiaru</label>
+                    <select id="optTargetPreset" class="select-ctrl">
+                      <option value="10" selected>Discord 10 MB</option>
+                      <option value="50">Nitro 50 MB</option>
+                      <option value="custom">Własny MB</option>
+                      <option value="0">Bez limitu (Max)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="custom-mb-row hidden" id="customMbRow">
+                  <input type="number" id="customMbInput" class="input-ctrl" min="2" max="500" value="25" />
+                  <span class="tiny-label">MB</span>
+                </div>
+
+                <div class="deck-row-2">
+                  <div class="field-grp">
+                    <label for="optResolution">Rozdzielczość</label>
+                    <select id="optResolution" class="select-ctrl">
+                      <option value="auto" selected>Auto</option>
+                      <option value="2160">4K (2160p)</option>
+                      <option value="1440">1440p</option>
+                      <option value="1080">1080p</option>
+                      <option value="720">720p</option>
+                      <option value="540">540p</option>
+                      <option value="480">480p</option>
+                    </select>
+                  </div>
+                  <div class="field-grp">
+                    <label for="optFps">FPS</label>
+                    <select id="optFps" class="select-ctrl">
+                      <option value="auto" selected>Auto</option>
+                      <option value="60">60 fps</option>
+                      <option value="30">30 fps</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="plan-summary">
+                  <div class="plan-line"><span>Wyjście</span><strong id="planRes">—</strong></div>
+                  <div class="plan-line"><span>Bitrate</span><strong id="planBitrate">—</strong></div>
+                  <div class="plan-line"><span>Koder</span><strong id="planEncoder">—</strong></div>
+                </div>
+
+                <label class="switch-row">
+                  <input type="checkbox" id="optCopyClipboard" checked />
+                  <span class="switch-ui"></span>
+                  <span>Kopiuj gotowy plik do schowka (Ctrl+V)</span>
+                </label>
+
+                <div class="progress-panel hidden" id="progressBox">
+                  <div class="label-between">
+                    <span id="progressStage">Kodowanie...</span>
+                    <strong class="mono-val" id="progressPct">0%</strong>
+                  </div>
+                  <div class="progress-rail"><div class="progress-fill" id="progressBar"></div></div>
+                </div>
+
+                <div class="result-panel hidden" id="resultBox">
+                  <div class="result-title" id="resultTitle">Gotowe!</div>
+                  <div class="result-sub" id="resultStats"></div>
+                  <div class="result-btns">
+                    <button class="btn-primary btn-xs" id="btnRecopyResult" type="button">Kopiuj (Ctrl+V)</button>
+                    <button class="btn-secondary btn-xs" id="btnRevealResult" type="button">Pokaż plik</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </aside>
+        </div>
+
+        <!-- Bottom Full-Width SteelSeries GG-Style Multi-Track Waveform Timeline -->
+        <div class="nle-bottom">
+          <!-- Transport & Action Strip -->
+          <div class="nle-transport-bar">
+            <div class="transport-left">
+              <span class="timecode" id="nleTimecode">0:00 / 0:00</span>
+              <span class="trim-len-pill" id="nleTrimLen">0.0 s</span>
+            </div>
+
+            <div class="transport-center">
+              <button class="icon-btn-sm" id="btnSetIn" type="button" title="Ustaw początek (I)">[ Start</button>
+              <button class="icon-btn-sm" id="btnStepBack" type="button" title="-1s">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
+              </button>
+              <button class="play-btn" id="btnPlayPause" type="button" title="Odtwórz / Pauza (Spacja)">
+                <svg id="iconPlay" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20"/></svg>
+                <svg id="iconPause" class="hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+              </button>
+              <button class="icon-btn-sm" id="btnStepFwd" type="button" title="+1s">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
+              </button>
+              <button class="icon-btn-sm" id="btnSetOut" type="button" title="Ustaw koniec (O)">Koniec ]</button>
+              <button class="icon-btn-sm active" id="btnLoopTrim" type="button" title="Zapętlaj zaznaczenie">Pętla</button>
+              <button class="icon-btn-sm" id="btnAddMuteSegment" type="button" title="Wycisz fragment audio na osi czasu (M)">Wycisz fragment</button>
+            </div>
+
+            <div class="transport-right">
+              <button class="btn-secondary" id="btnExportMaxQuality" type="button">Zapisz przycięty</button>
+              <button class="btn-discord" id="btnCompressDiscord" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.028z"/></svg>
+                <span id="btnDiscordLabel">Pod Discorda (10 MB)</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Multi-Track Lanes Container -->
+          <div class="nle-tracks-wrap" id="nleTracksWrap">
+            <!-- Ruler Row -->
+            <div class="nle-row nle-ruler-row">
+              <div class="nle-track-head nle-ruler-head">
+                <button class="chip-xs" data-last="15" type="button">Ost. 15s</button>
+                <button class="chip-xs" data-last="30" type="button">Ost. 30s</button>
+                <button class="chip-xs" data-last="0" type="button">Całość</button>
+              </div>
+              <div class="nle-lane nle-ruler-lane" id="nleRuler"></div>
+            </div>
+
+            <!-- Unified Interactive Timeline Body (Video + Audio Waveform Lanes + Shared Playhead) -->
+            <div class="nle-lanes-body" id="nleLanesBody">
+              <!-- Video Trim Lane -->
+              <div class="nle-row nle-video-row">
+                <div class="nle-track-head">
+                  <span class="track-title-main">Klip wideo</span>
+                  <span class="track-sub-meta" id="videoTrackRange">0:00.0 – 0:00.0</span>
+                </div>
+                <div class="nle-lane nle-video-lane" id="videoLane">
+                  <div class="video-hatch-bg"></div>
+                  <div class="trim-bracket" id="trimBracket">
+                    <div class="trim-grip grip-l" id="handleLeft"></div>
+                    <div class="trim-grip grip-r" id="handleRight"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Dynamic Audio Waveform Track Lanes rendered here -->
+              <div id="audioLanesContainer"></div>
+
+              <!-- Shared Vertical Playhead Overlay across all lanes -->
+              <div class="nle-playhead-overlay" id="playheadOverlay">
+                <div class="nle-playhead" id="nlePlayhead"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Segment Mute Strip (visible when >=1 mute segments exist) -->
+          <div class="mute-bar hidden" id="muteSegmentsBar">
+            <span class="tiny-label">Wyciszone fragmenty:</span>
+            <div class="mute-pills-list" id="muteSegmentsList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL (Fixed z-index 9999 — works in fullscreen!) ==================== -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Ustawienia Clip Forge</h3>
+        <button class="icon-btn-sm" data-close-modal="settingsModal" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <div class="section-cap">Motyw i wygląd Pro</div>
+          <div class="theme-grid theme-grid-5" id="themePresetGrid">
+            <button class="theme-card active" data-theme-id="obsidian" type="button">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#111318 55%,#14b8a6 55%)"></span>
+              <strong>Obsidian</strong>
+              <small>Slate / Teal</small>
+            </button>
+            <button class="theme-card" data-theme-id="steel" type="button">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#181a1f 55%,#38bdf8 55%)"></span>
+              <strong>Steel NLE</strong>
+              <small>Neutral Pro</small>
+            </button>
+            <button class="theme-card" data-theme-id="carbon" type="button">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#08090c 55%,#e2e8f0 55%)"></span>
+              <strong>Carbon</strong>
+              <small>OLED Mono</small>
+            </button>
+            <button class="theme-card" data-theme-id="midnight" type="button">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#0d111a 55%,#6366f1 55%)"></span>
+              <strong>Midnight</strong>
+              <small>Navy / Indigo</small>
+            </button>
+            <button class="theme-card" data-theme-id="graphite" type="button">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#141312 55%,#f59e0b 55%)"></span>
+              <strong>Graphite</strong>
+              <small>Matte Amber</small>
+            </button>
+          </div>
+
+          <div class="pro-ui-grid">
+            <div class="field-grp">
+              <label>Gęstość kart</label>
+              <div class="segmented-3" id="cfgDensityBtns">
+                <button class="seg-opt" data-v="compact" type="button">Kompakt</button>
+                <button class="seg-opt active" data-v="standard" type="button">Standard</button>
+                <button class="seg-opt" data-v="large" type="button">Duże</button>
+              </div>
+            </div>
+            <div class="field-grp">
+              <label>Krawędzie</label>
+              <div class="segmented-3" id="cfgCornersBtns">
+                <button class="seg-opt active" data-v="sharp" type="button">Ostry Pro</button>
+                <button class="seg-opt" data-v="standard" type="button">Standard</button>
+                <button class="seg-opt" data-v="soft" type="button">Miękki</button>
+              </div>
+            </div>
+            <div class="field-grp">
+              <label>Skala UI</label>
+              <div class="segmented-3" id="cfgScaleBtns">
+                <button class="seg-opt" data-v="90" type="button">90%</button>
+                <button class="seg-opt active" data-v="100" type="button">100%</button>
+                <button class="seg-opt" data-v="110" type="button">110%</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-toggles">
+            <label class="switch-row">
+              <input type="checkbox" id="cfgSyncWindhawk" checked />
+              <span class="switch-ui"></span>
+              <span>Synchronizuj akcent z Windhawk Dynamic Island (<code>liveArtColor</code>)</span>
+              <span class="accent-dot-preview" id="cfgAccentSwatch"></span>
+              <code id="cfgAccentHex">#14b8a6</code>
+            </label>
+
+            <div class="label-between">
+              <label class="switch-row">
+                <input type="checkbox" id="cfgToastNotif" checked />
+                <span class="switch-ui"></span>
+                <span>Animowane powiadomienie nakładkowe po zapisaniu klipu</span>
+              </label>
+              <button class="btn-secondary btn-xs" id="btnTestToast" type="button">Przetestuj</button>
+            </div>
+
+            <div class="label-between">
+              <label class="switch-row">
+                <input type="checkbox" id="cfgClipSound" checked />
+                <span class="switch-ui"></span>
+                <span>Subtelny dźwięk potwierdzenia (chime) w słuchawkach po zapisaniu klipu</span>
+              </label>
+              <button class="btn-secondary btn-xs" id="btnTestSound" type="button">Odsłuchaj</button>
+            </div>
+
+            <div class="label-between">
+              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Globalny skrót / przycisk do zapisu klipu (klawiatura lub Mouse4/Mouse5):</span>
+              <button type="button" id="cfgHotkeyBtn" class="hotkey-btn hotkey-btn-sm">
+                <span id="cfgHotkeyLabel">Alt+F10</span>
+                <small>Zmień</small>
+              </button>
+            </div>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgStartWindows" />
+              <span class="switch-ui"></span>
+              <span>Uruchamiaj Clip Forge automatycznie ze startem Windows</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgStartMinimized" checked />
+              <span class="switch-ui"></span>
+              <span>Cichy start w zasobniku (System Tray) z automatycznym buforem Replay</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgPreferNvenc" checked />
+              <span class="switch-ui"></span>
+              <span>Akceleracja sprzętowa GPU (NVIDIA NVENC)</span>
+            </label>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="label-between" style="margin-bottom:8px;">
+            <span class="section-cap" style="margin:0;">Obserwowane foldery z nagraniami</span>
+            <button class="btn-primary btn-xs" id="btnPickFolder" type="button">+ Dodaj folder</button>
+          </div>
+          <div class="folder-list" id="watchedFoldersList"></div>
+          <div class="path-note">
+            <span>Folder eksportu:</span>
+            <code id="cfgExportDir">—</code>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="label-between" style="margin-bottom:8px;">
+            <span class="section-cap" style="margin:0;">Aktualizacje (GitHub Releases)</span>
+            <span class="mono-val" id="cfgAppVersion">v2.0.0</span>
+          </div>
+          <div class="update-box">
+            <div class="update-box-info">
+              <strong id="cfgUpdateStatus">Sprawdzanie dostępności aktualizacji z GitHuba</strong>
+              <small id="cfgUpdateRepo">github.com/Pietereq/clip-forge</small>
+            </div>
+            <div class="update-box-actions">
+              <button class="btn-secondary btn-xs" id="btnCheckUpdates" type="button">Sprawdź teraz</button>
+              <button class="btn-primary btn-xs hidden" id="btnInstallUpdate" type="button">Pobierz i zainstaluj</button>
+            </div>
+          </div>
+          <div class="progress-panel hidden" id="updateProgressBox" style="margin-top:8px;">
+            <div class="label-between">
+              <span>Pobieranie nowej wersji z GitHuba...</span>
+              <strong class="mono-val" id="updateProgressPct">0%</strong>
+            </div>
+            <div class="progress-rail"><div class="progress-fill" id="updateProgressBar"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Custom Folder Modal -->
+  <div class="modal-backdrop hidden" id="newFolderModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Nowy folder</h3>
+        <button class="icon-btn-sm" data-close-modal="newFolderModal" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-grp">
+          <label for="newFolderName">Nazwa folderu</label>
+          <input type="text" id="newFolderName" class="input-ctrl" placeholder="np. Najlepsze akcje, Do montażu..." />
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" data-close-modal="newFolderModal" type="button">Anuluj</button>
+          <button class="btn-primary" id="btnCreateFolderConfirm" type="button">Utwórz</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export History Modal -->
+  <div class="modal-backdrop hidden" id="historyModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Historia eksportów</h3>
+        <button class="icon-btn-sm" data-close-modal="historyModal" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="history-list" id="historyList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename Clip Modal -->
+  <div class="modal-backdrop hidden" id="renameClipModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Zmień nazwę klipu</h3>
+        <button class="icon-btn-sm" data-close-modal="renameClipModal" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-grp">
+          <label for="renameClipInput">Nowa nazwa</label>
+          <input type="text" id="renameClipInput" class="input-ctrl" placeholder="Wpisz nazwę klipu..." />
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" data-close-modal="renameClipModal" type="button">Anuluj</button>
+          <button class="btn-primary" id="btnRenameClipConfirm" type="button">Zapisz</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Click Clip Context Menu -->
+  <div class="ctx-menu hidden" id="clipContextMenu">
+    <button class="ctx-item" data-act="open" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+      <span>Otwórz w edytorze</span>
+    </button>
+    <button class="ctx-item ctx-discord" data-act="discord10" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.028z"/></svg>
+      <span>Pod Discorda (10 MB) i kopiuj</span>
+    </button>
+    <button class="ctx-item" data-act="copy_orig" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+      <span>Kopiuj plik (Ctrl+V)</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-act="rename" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+      <span>Zmień nazwę...</span>
+    </button>
+    <button class="ctx-item" data-act="favorite" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9L12 2.5z"/></svg>
+      <span id="ctxFavLabel">Dodaj do Ulubionych</span>
+    </button>
+    <div class="ctx-folder-wrap hidden" id="ctxFolderWrap">
+      <div class="ctx-sep"></div>
+      <div class="ctx-subhead">Przenieś do folderu</div>
+      <div id="ctxFolderList"></div>
+    </div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-act="reveal" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+      <span>Pokaż w Eksploratorze</span>
+    </button>
+    <button class="ctx-item ctx-danger" data-act="delete" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+      <span>Usuń do Kosza Windows</span>
+    </button>
+  </div>
+
+  <div class="toast-stack" id="toastContainer"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

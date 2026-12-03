@@ -1,0 +1,1931 @@
+(() => {
+  "use strict";
+
+  const TRACK_COLORS = [
+    { stroke: "#2dd4bf", bg: "rgba(45, 212, 191, 0.22)", label: "#2dd4bf" },  // Teal (Game / Audio 1)
+    { stroke: "#38bdf8", bg: "rgba(56, 189, 248, 0.22)", label: "#38bdf8" },  // Sky Blue (Chat / Discord)
+    { stroke: "#f59e0b", bg: "rgba(245, 158, 11, 0.22)", label: "#f59e0b" },  // Amber (Mic / Spotify)
+    { stroke: "#a78bfa", bg: "rgba(167, 139, 250, 0.22)", label: "#a78bfa" }, // Violet
+    { stroke: "#fb7185", bg: "rgba(251, 113, 133, 0.22)", label: "#fb7185" }, // Rose
+  ];
+
+  const state = {
+    status: null,
+    view: "gallery", // "gallery" | "recorder" | "editor"
+    themePreset: "obsidian",
+    games: [],
+    clips: [],
+    folders: [],
+    history: [],
+    steamGames: [],
+    navFilter: "all",
+    sourceFilter: "ALL",
+    searchQuery: "",
+    sortBy: "newest",
+
+    // Recorder visual picker state
+    recPickerTab: "window", // "window" | "screen"
+    recSources: null,
+    selectedCaptureMode: "monitor", // "monitor" | "all_screens" | "window"
+    selectedMonitorIdx: 0,
+    selectedWindowTitle: "",
+    selectedWindowHwnd: 0,
+    recQuality: "very_high",
+    recBufferSec: 60,
+    hotkey: "Alt+F10",
+    recordingHotkey: false,
+    recState: { mode: "idle", elapsed_sec: 0, tracks: [] },
+
+    // Context menu & rename state
+    ctxClip: null,
+    renameClipId: null,
+
+    // Editor NLE state
+    activeClip: null,
+    trimStart: 0,
+    trimEnd: 0,
+    loopTrim: true,
+    outputFormat: "mp4",
+    targetMb: 10,
+    isCustomMb: false,
+    aspectRatio: "original",
+    cropX: 0.5,
+    trackMix: [],      // [{index, title, volume (0..2), muted, peaks: number[]}]
+    muteSegments: [],  // [{id, start, end, track (null|int)}]
+    compressing: false,
+    lastResultPath: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ==================== THEME & WINDHAWK SYNC ====================
+  function hexToRgb(hex) {
+    const c = (hex || "").replace("#", "");
+    if (c.length !== 6) return "20, 184, 166";
+    const r = parseInt(c.slice(0, 2), 16);
+    const g = parseInt(c.slice(2, 4), 16);
+    const b = parseInt(c.slice(4, 6), 16);
+    if ([r, g, b].some(Number.isNaN)) return "20, 184, 166";
+    return `${r}, ${g}, ${b}`;
+  }
+
+  function applyTheme(preset, accentHex) {
+    if (preset) {
+      state.themePreset = preset;
+      document.documentElement.setAttribute("data-theme", preset);
+      document.querySelectorAll("#themePresetGrid .theme-card").forEach((c) => {
+        c.classList.toggle("active", c.dataset.themeId === preset);
+      });
+    }
+    if (accentHex) {
+      document.documentElement.style.setProperty("--accent", accentHex);
+      document.documentElement.style.setProperty("--accent-rgb", hexToRgb(accentHex));
+      const sw = $("cfgAccentSwatch");
+      const hx = $("cfgAccentHex");
+      if (sw) sw.style.background = accentHex;
+      if (hx) hx.textContent = accentHex.toUpperCase();
+    }
+  }
+
+  function applyUiPrefs(density, corners, scale) {
+    if (density) {
+      document.documentElement.setAttribute("data-density", density);
+      document.querySelectorAll("#cfgDensityBtns .seg-opt").forEach((b) => b.classList.toggle("active", b.dataset.v === density));
+    }
+    if (corners) {
+      document.documentElement.setAttribute("data-corners", corners);
+      document.querySelectorAll("#cfgCornersBtns .seg-opt").forEach((b) => b.classList.toggle("active", b.dataset.v === corners));
+    }
+    if (scale) {
+      document.documentElement.style.zoom = `${scale}%`;
+      document.querySelectorAll("#cfgScaleBtns .seg-opt").forEach((b) => b.classList.toggle("active", Number(b.dataset.v) === Number(scale)));
+    }
+  }
+
+  function renderUpdateInfo(upd) {
+    if (!upd) return;
+    const banner = $("sidebarUpdateBanner");
+    const statusEl = $("cfgUpdateStatus");
+    const installBtn = $("btnInstallUpdate");
+    if (upd.update_available) {
+      banner?.classList.remove("hidden");
+      if ($("sidebarUpdateTitle")) $("sidebarUpdateTitle").textContent = `Dostępna wersja v${upd.latest_version}`;
+      if (statusEl) statusEl.textContent = `Dostępna aktualizacja v${upd.latest_version} (obecna: v${upd.current_version})`;
+      installBtn?.classList.remove("hidden");
+    } else {
+      banner?.classList.add("hidden");
+      installBtn?.classList.add("hidden");
+      if (statusEl) {
+        statusEl.textContent = upd.error
+          ? `Status: ${upd.error}`
+          : `Masz najnowszą wersję (v${upd.current_version})`;
+      }
+    }
+  }
+
+  // ==================== FORMATTERS ====================
+  function fmtTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const t = Math.floor((sec - Math.floor(sec)) * 10);
+    return `${m}:${String(s).padStart(2, "0")}.${t}`;
+  }
+
+  function fmtMinSec(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function fmtDateShort(ts) {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function fmtDateLong(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    return d.toLocaleString("pl-PL", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function fmtBytes(b) {
+    if (!b) return "0 MB";
+    const mb = b / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(mb >= 100 ? 0 : 2)} MB`;
+  }
+
+  function fmtBuffer(sec) {
+    if (sec < 60) return `${sec} s`;
+    const m = sec / 60;
+    return Number.isInteger(m) ? `${m} min (${sec} s)` : `${m.toFixed(1)} min`;
+  }
+
+  function gameColor(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = name.charCodeAt(i) + ((h << 5) - h);
+    return `hsl(${Math.abs(h) % 360}, 36%, 24%)`;
+  }
+
+  function gameInitials(name) {
+    const w = name.trim().split(/\s+/).filter(Boolean);
+    return (w.length >= 2 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase();
+  }
+
+  function toast(msg, type = "info") {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    $("toastContainer").appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.2s";
+      setTimeout(() => el.remove(), 220);
+    }, 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try { const j = await res.json(); detail = j.detail || detail; } catch {}
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  // ==================== VIEW SWITCHING ====================
+  function setView(view) {
+    if (state.view === "editor" && view !== "editor") {
+      teardownLiveAudio();
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      state.activeClip = null;
+    }
+    state.view = view;
+    $("appShell").classList.toggle("editor-fullscreen", view === "editor");
+    $("galleryView").classList.toggle("hidden", view !== "gallery");
+    $("recorderView").classList.toggle("hidden", view !== "recorder");
+    $("editorView").classList.toggle("hidden", view !== "editor");
+    $("navRecorder").classList.toggle("active", view === "recorder");
+    if (view === "recorder") loadRecorderSources();
+    renderSidebar();
+  }
+
+  // ==================== WEBSOCKET ====================
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "accent_updated") {
+          applyTheme(msg.theme || null, msg.color || null);
+        } else if (msg.type === "library_updated") {
+          loadLibrary(true);
+        } else if (msg.type === "new_clip") {
+          loadLibrary(true);
+        } else if (msg.type === "open_clip" && msg.clip_id) {
+          openClipById(msg.clip_id);
+        } else if (msg.type === "recorder_state" && msg.state) {
+          updateRecorderUI(msg.state);
+        } else if (msg.type === "update_available" && msg.update) {
+          renderUpdateInfo(msg.update);
+          toast(`Dostępna aktualizacja Clip Forge v${msg.update.latest_version}`, "success");
+        } else if (msg.type === "update_progress") {
+          $("updateProgressBox")?.classList.remove("hidden");
+          if ($("updateProgressPct")) $("updateProgressPct").textContent = `${Math.round(msg.percent || 0)}%`;
+          if ($("updateProgressBar")) $("updateProgressBar").style.width = `${Math.min(100, msg.percent || 0)}%`;
+        } else if (msg.type === "compress_progress") {
+          if (state.activeClip && msg.clip_id === state.activeClip.id) {
+            $("progressBox").classList.remove("hidden");
+            $("progressStage").textContent = msg.stage || "Kodowanie...";
+            $("progressPct").textContent = `${Math.round(msg.percent || 0)}%`;
+            $("progressBar").style.width = `${Math.min(100, Math.max(0, msg.percent || 0))}%`;
+          }
+        }
+      } catch {}
+    };
+    ws.onclose = () => setTimeout(connectWS, 2500);
+  }
+
+  async function openClipById(clipId) {
+    let clip = state.clips.find((c) => c.id === clipId);
+    if (!clip) {
+      await loadLibrary(true);
+      clip = state.clips.find((c) => c.id === clipId);
+    }
+    if (clip) openEditor(clip);
+  }
+
+  // ==================== LOAD STATUS & LIBRARY ====================
+  async function loadStatus() {
+    try {
+      const s = await api("/api/status");
+      state.status = s;
+      applyTheme(s.theme_preset || "obsidian", s.accent_color);
+      applyUiPrefs(s.ui_density || "standard", s.ui_corners || "sharp", s.ui_scale || 100);
+      if ($("cfgAppVersion")) $("cfgAppVersion").textContent = `v${s.app_version || "2.0.0"}`;
+      if ($("cfgUpdateRepo")) $("cfgUpdateRepo").textContent = `github.com/${s.github_repo || "Pietereq/clip-forge"}`;
+      if (s.update_info) renderUpdateInfo(s.update_info);
+      $("accentSubLabel").textContent = s.sync_windhawk_accent && s.windhawk_color ? "Dynamic Island Sync" : (s.nvenc_available ? "RTX NVENC" : "FFmpeg Studio");
+      $("steamStatusPill").textContent = String(s.steam_games_indexed || 0);
+      $("cfgSyncWindhawk").checked = Boolean(s.sync_windhawk_accent);
+      $("cfgToastNotif").checked = Boolean(s.toast_notifications);
+      $("cfgClipSound").checked = s.clip_sound_enabled !== false;
+      $("cfgStartWindows").checked = Boolean(s.start_with_windows);
+      $("cfgStartMinimized").checked = s.start_minimized_replay !== false;
+      $("cfgPreferNvenc").checked = Boolean(s.prefer_nvenc);
+      $("cfgExportDir").textContent = s.export_dir || "";
+      setHotkeyUI(s.recorder_config?.hotkey || "Alt+F10");
+      renderWatchedFolders();
+      if (s.recorder_state) updateRecorderUI(s.recorder_state);
+    } catch (e) { console.error(e); }
+  }
+
+  async function loadLibrary(silent = false) {
+    try {
+      const data = await api("/api/library");
+      state.games = data.games || [];
+      state.clips = data.clips || [];
+      state.folders = data.folders || [];
+      state.history = data.history || [];
+      state.steamGames = data.steam_games || [];
+
+      if (state.activeClip) {
+        const u = state.clips.find((c) => c.id === state.activeClip.id);
+        if (u) {
+          state.activeClip = u;
+          updateEditorFolderDropdown();
+        }
+      }
+      renderSidebar();
+      renderGallery();
+      renderHistory();
+      populateSteamDatalist();
+    } catch (e) {
+      if (!silent) toast(`Błąd ładowania: ${e.message}`, "error");
+    }
+  }
+
+  function populateSteamDatalist() {
+    const dl = $("steamGamesDatalist");
+    dl.innerHTML = "";
+    const seen = new Set();
+    for (const g of [...state.games, ...state.steamGames]) {
+      if (!seen.has(g.name)) {
+        seen.add(g.name);
+        const opt = document.createElement("option");
+        opt.value = g.name;
+        dl.appendChild(opt);
+      }
+    }
+  }
+
+  // ==================== SIDEBAR ====================
+  function renderSidebar() {
+    $("allClipsCount").textContent = String(state.clips.length);
+    $("favClipsCount").textContent = String(state.clips.filter((c) => c.favorite).length);
+    $("historyCount").textContent = String(state.history.length);
+
+    $("navAllClips").classList.toggle("active", state.view === "gallery" && state.navFilter === "all");
+    $("navFavorites").classList.toggle("active", state.view === "gallery" && state.navFilter === "favorites");
+
+    const uf = $("userFoldersList");
+    uf.innerHTML = "";
+    for (const f of state.folders) {
+      const row = document.createElement("div");
+      row.className = `ufolder-row ${state.view === "gallery" && state.navFilter === `folder:${f.id}` ? "active" : ""}`;
+      row.innerHTML = `
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+        <span class="ufolder-name"></span>
+        <span class="count-tag">${f.clip_count || 0}</span>
+        <button class="ufolder-del" type="button" title="Usuń folder">✕</button>
+      `;
+      row.querySelector(".ufolder-name").textContent = f.name;
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".ufolder-del")) return;
+        state.navFilter = `folder:${f.id}`;
+        setView("gallery");
+        renderGallery();
+      });
+      row.querySelector(".ufolder-del").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await api(`/api/user-folders/${f.id}`, { method: "DELETE" });
+        if (state.navFilter === `folder:${f.id}`) state.navFilter = "all";
+        await loadLibrary(true);
+      });
+      uf.appendChild(row);
+    }
+
+    const gl = $("gamesList");
+    gl.innerHTML = "";
+    for (const g of state.games) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `game-row ${state.view === "gallery" && state.navFilter === `game:${g.id}` ? "active" : ""}`;
+      const hasCover = g.has_portrait || g.has_header;
+      btn.innerHTML = `
+        <div class="game-thumb" style="${hasCover ? "" : `background:${gameColor(g.name)}`}">
+          ${hasCover ? `<img src="/api/covers/${g.id}/portrait" alt="" loading="lazy" />` : gameInitials(g.name)}
+        </div>
+        <div class="game-row-info">
+          <div class="game-row-name"></div>
+          <div class="game-row-sub">${g.clip_count} • ${fmtBytes(g.total_size)}</div>
+        </div>
+      `;
+      btn.querySelector(".game-row-name").textContent = g.name;
+      btn.addEventListener("click", () => {
+        state.navFilter = `game:${g.id}`;
+        setView("gallery");
+        renderGallery();
+      });
+      gl.appendChild(btn);
+    }
+  }
+
+  // ==================== GALLERY ====================
+  function renderGallery() {
+    const hero = $("gameHero");
+    let selGame = state.navFilter.startsWith("game:")
+      ? state.games.find((g) => g.id === state.navFilter.slice(5))
+      : null;
+
+    if (selGame) {
+      hero.classList.remove("hidden");
+      $("gameHeroTitle").textContent = selGame.name;
+      $("gameHeroStats").textContent = `${selGame.clip_count} klipów • ${fmtBytes(selGame.total_size)}`;
+      $("gameHeroEyebrow").textContent = selGame.steam_appid ? "BIBLIOTEKA STEAM" : "GRUPA KLIPÓW";
+      const bg = $("gameHeroBg");
+      if (selGame.has_hero) bg.style.backgroundImage = `url('/api/covers/${selGame.id}/hero')`;
+      else if (selGame.has_header) bg.style.backgroundImage = `url('/api/covers/${selGame.id}/header')`;
+      else bg.style.backgroundImage = "none";
+
+      const cov = $("gameHeroCover");
+      if (selGame.has_portrait || selGame.has_header) {
+        cov.innerHTML = `<img src="/api/covers/${selGame.id}/portrait" alt="" />`;
+      } else {
+        cov.style.background = gameColor(selGame.name);
+        cov.textContent = gameInitials(selGame.name);
+      }
+    } else {
+      hero.classList.add("hidden");
+    }
+
+    let list = state.clips.slice();
+    if (state.navFilter === "favorites") list = list.filter((c) => c.favorite);
+    else if (state.navFilter.startsWith("folder:")) list = list.filter((c) => c.folder_id === state.navFilter.slice(7));
+    else if (state.navFilter.startsWith("game:")) list = list.filter((c) => c.game_id === state.navFilter.slice(5));
+
+    if (state.sourceFilter !== "ALL") list = list.filter((c) => c.source === state.sourceFilter);
+    if (state.searchQuery.trim()) {
+      const q = state.searchQuery.trim().toLowerCase();
+      list = list.filter((c) =>
+        c.title.toLowerCase().includes(q) ||
+        (c.description || "").toLowerCase().includes(q) ||
+        c.game_name.toLowerCase().includes(q)
+      );
+    }
+
+    if (state.sortBy === "oldest") list.sort((a, b) => a.mtime - b.mtime);
+    else if (state.sortBy === "largest") list.sort((a, b) => b.size - a.size);
+    else if (state.sortBy === "longest") list.sort((a, b) => b.duration - a.duration);
+    else list.sort((a, b) => b.mtime - a.mtime);
+
+    // Update clean Pro Gallery Header
+    const gHead = $("galleryHead");
+    if (gHead) {
+      gHead.classList.toggle("hidden", Boolean(selGame));
+      let heading = "Wszystkie klipy";
+      if (state.navFilter === "favorites") heading = "Ulubione";
+      else if (state.navFilter.startsWith("folder:")) {
+        const f = state.folders.find((x) => x.id === state.navFilter.slice(7));
+        if (f) heading = f.name;
+      }
+      $("galleryTitle").textContent = heading;
+      const totalSz = list.reduce((acc, x) => acc + (x.size || 0), 0);
+      $("gallerySub").textContent = `${list.length} klipów • ${fmtBytes(totalSz)}`;
+    }
+
+    const grid = $("clipsGrid");
+    grid.innerHTML = "";
+    if (!list.length) {
+      $("emptyState").classList.remove("hidden");
+      return;
+    }
+    $("emptyState").classList.add("hidden");
+
+    for (const clip of list) {
+      const card = document.createElement("article");
+      card.className = "clip-card";
+      const tc = (clip.audio_tracks || []).length;
+      const spec = `${clip.height}p${Math.round(clip.fps || 60)}${tc > 1 ? ` • ${tc} ś.` : ""}`;
+
+      card.innerHTML = `
+        <div class="clip-thumb-wrap">
+          <img src="/api/clips/${clip.id}/thumb" alt="" loading="lazy" />
+          <span class="clip-badge-src">${clip.source}</span>
+          <button class="clip-star-btn ${clip.favorite ? "active" : ""}" type="button" title="Ulubione">
+            <svg class="ic" viewBox="0 0 24 24" fill="${clip.favorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9L12 2.5z"/></svg>
+          </button>
+          <span class="clip-badge-meta">${spec}</span>
+          <span class="clip-badge-dur">${fmtMinSec(clip.duration)}</span>
+        </div>
+        <div class="clip-body">
+          <div class="clip-title"></div>
+          ${clip.description ? `<div class="clip-desc"></div>` : ""}
+          <div class="clip-foot">
+            <span class="clip-game"></span>
+            <span class="clip-date">${fmtDateShort(clip.mtime)} • ${fmtBytes(clip.size)}</span>
+          </div>
+        </div>
+      `;
+      card.querySelector(".clip-title").textContent = clip.title;
+      if (clip.description) card.querySelector(".clip-desc").textContent = clip.description;
+      card.querySelector(".clip-game").textContent = clip.game_name;
+      card.querySelector(".clip-star-btn").addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await api(`/api/clips/${clip.id}/meta`, { method: "PATCH", body: JSON.stringify({ favorite: !clip.favorite }) });
+        await loadLibrary(true);
+      });
+      card.addEventListener("click", () => openEditor(clip));
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openClipContextMenu(clip, e.clientX, e.clientY);
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  // ==================== 2. RECORDER (DISCORD VISUAL SOURCE PICKER) ====================
+  let recTimerHandle = null;
+
+  async function loadRecorderSources() {
+    $("sourcePreviewGrid").innerHTML = `<div class="tiny-label" style="padding:18px;">Przechwytywanie podglądów okien i ekranów...</div>`;
+    try {
+      const data = await api("/api/recorder/sources?previews=1");
+      state.recSources = data;
+      const cfg = data.config || {};
+
+      state.selectedCaptureMode = cfg.capture_mode || "monitor";
+      state.selectedMonitorIdx = cfg.monitor_index || 0;
+      state.selectedWindowTitle = cfg.window_title || "";
+      state.recPickerTab = state.selectedCaptureMode === "window" ? "window" : "screen";
+      updatePickerTabsUI();
+      renderSourcePreviews();
+
+      // Settings
+      if (cfg.resolution) $("recResolution").value = cfg.resolution;
+      if (cfg.fps) $("recFps").value = String(cfg.fps);
+      setHotkeyUI(cfg.hotkey || state.hotkey || "Alt+F10");
+      setRecQuality(cfg.quality || "very_high");
+      setRecBufferSec(cfg.buffer_seconds || 60);
+
+      $("recAutoApps").checked = cfg.auto_capture_all_apps !== false;
+      $("recCaptureMic").checked = cfg.capture_mic !== false;
+
+      // Mics
+      const micSel = $("recMicSelect");
+      micSel.innerHTML = `<option value="default">Domyślny mikrofon</option>`;
+      for (const m of data.microphones || []) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.name + (m.is_default ? " (Domyślny)" : "");
+        micSel.appendChild(opt);
+      }
+      if (cfg.mic_device_id) micSel.value = cfg.mic_device_id;
+
+      renderAudioAppsList();
+      if (data.state) updateRecorderUI(data.state);
+    } catch (e) {
+      toast(`Błąd źródeł nagrywania: ${e.message}`, "error");
+    }
+  }
+
+  function updatePickerTabsUI() {
+    document.querySelectorAll("#recPickerTabs .picker-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === state.recPickerTab);
+    });
+  }
+
+  function renderSourcePreviews() {
+    const grid = $("sourcePreviewGrid");
+    grid.innerHTML = "";
+    if (!state.recSources) return;
+
+    if (state.recPickerTab === "window") {
+      const wins = state.recSources.windows || [];
+      if (!wins.length) {
+        grid.innerHTML = `<div class="tiny-label" style="padding:18px;">Nie wykryto otwartych okien aplikacji. Kliknij „Odśwież podglądy” lub wybierz zakładkę „Cały ekran”.</div>`;
+        return;
+      }
+      for (const w of wins) {
+        const sel = state.selectedCaptureMode === "window" && state.selectedWindowTitle === w.title;
+        const card = document.createElement("div");
+        card.className = `source-card ${sel ? "selected" : ""}`;
+        card.innerHTML = `
+          <div class="source-thumb">
+            ${w.preview ? `<img src="${w.preview}" alt="" />` : `<span class="tiny-label">Brak podglądu</span>`}
+            <span class="source-res-tag">${w.width}×${w.height}</span>
+          </div>
+          <div class="source-label">
+            ${w.icon ? `<img class="source-app-icon" src="${w.icon}" alt="" />` : ""}
+            <span class="source-title"></span>
+          </div>
+        `;
+        card.querySelector(".source-title").textContent = w.title;
+        card.addEventListener("click", () => {
+          state.selectedCaptureMode = "window";
+          state.selectedWindowTitle = w.title;
+          state.selectedWindowHwnd = w.hwnd;
+          renderSourcePreviews();
+        });
+        grid.appendChild(card);
+      }
+    } else {
+      const mons = state.recSources.monitors || [];
+      for (const m of mons) {
+        const sel = state.selectedCaptureMode === "monitor" && state.selectedMonitorIdx === m.index;
+        const card = document.createElement("div");
+        card.className = `source-card ${sel ? "selected" : ""}`;
+        card.innerHTML = `
+          <div class="source-thumb">
+            ${m.preview ? `<img src="${m.preview}" alt="" />` : `<span class="tiny-label">Ekran</span>`}
+            <span class="source-res-tag">${m.width}×${m.height}</span>
+          </div>
+          <div class="source-label">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span class="source-title"></span>
+          </div>
+        `;
+        card.querySelector(".source-title").textContent = m.name;
+        card.addEventListener("click", () => {
+          state.selectedCaptureMode = "monitor";
+          state.selectedMonitorIdx = m.index;
+          renderSourcePreviews();
+        });
+        grid.appendChild(card);
+      }
+
+      if (mons.length > 1) {
+        const selAll = state.selectedCaptureMode === "all_screens";
+        const allCard = document.createElement("div");
+        allCard.className = `source-card ${selAll ? "selected" : ""}`;
+        allCard.innerHTML = `
+          <div class="source-thumb">
+            <span class="tiny-label">Wszystkie podłączone ekrany (${mons.length})</span>
+          </div>
+          <div class="source-label">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="9" height="12" rx="1.5"/><rect x="13" y="4" width="9" height="12" rx="1.5"/></svg>
+            <span class="source-title">Wszystkie ekrany jednocześnie</span>
+          </div>
+        `;
+        allCard.addEventListener("click", () => {
+          state.selectedCaptureMode = "all_screens";
+          renderSourcePreviews();
+        });
+        grid.appendChild(allCard);
+      }
+    }
+  }
+
+  function renderAudioAppsList() {
+    const auto = $("recAutoApps").checked;
+    const apps = state.recSources?.audio_apps || [];
+    const list = $("recAudioAppsList");
+    list.innerHTML = "";
+    $("recAppsModeLabel").textContent = auto
+      ? "Aplikacje przechwytywane automatycznie jako osobne ścieżki"
+      : "Wybierz aplikacje ręcznie";
+    $("recAppsCount").textContent = `${apps.length}`;
+
+    const saved = new Set((state.recSources?.config?.audio_apps || []).map((x) => x.toLowerCase()));
+    if (!apps.length) {
+      list.innerHTML = `<span class="tiny-label">Brak aktywnych aplikacji audio (zostanie użyty dźwięk systemu).</span>`;
+      return;
+    }
+
+    for (const a of apps) {
+      if (auto) {
+        const pill = document.createElement("span");
+        pill.className = "app-audio-pill auto-on";
+        pill.textContent = a.name;
+        list.appendChild(pill);
+      } else {
+        const lbl = document.createElement("label");
+        lbl.className = "app-audio-pill";
+        const checked = saved.has(a.process.toLowerCase()) ? "checked" : "";
+        lbl.innerHTML = `<input type="checkbox" data-pid="${a.pid}" data-proc="${a.process}" data-name="${a.name}" ${checked} /><span></span>`;
+        lbl.querySelector("span").textContent = a.name;
+        list.appendChild(lbl);
+      }
+    }
+  }
+
+  function setRecQuality(q) {
+    state.recQuality = q;
+    document.querySelectorAll("#recQualityPills .seg-q").forEach((b) => b.classList.toggle("active", b.dataset.q === q));
+  }
+
+  function setRecBufferSec(sec) {
+    state.recBufferSec = Number(sec);
+    $("recBufferSlider").value = String(sec);
+    $("recBufferLabel").textContent = fmtBuffer(state.recBufferSec);
+    document.querySelectorAll("#recBufferChips .chip").forEach((c) => c.classList.toggle("active", Number(c.dataset.sec) === state.recBufferSec));
+  }
+
+  function collectRecorderSettings() {
+    const manualApps = [];
+    if (!$("recAutoApps").checked) {
+      document.querySelectorAll("#recAudioAppsList input[type=checkbox]:checked").forEach((cb) => {
+        manualApps.push({ pid: parseInt(cb.dataset.pid, 10), process: cb.dataset.proc, name: cb.dataset.name });
+      });
+    }
+    return {
+      capture_mode: state.selectedCaptureMode,
+      monitor_index: state.selectedMonitorIdx,
+      window_title: state.selectedWindowTitle,
+      window_hwnd: state.selectedWindowHwnd,
+      resolution: $("recResolution").value,
+      fps: parseInt($("recFps").value, 10),
+      quality: state.recQuality,
+      buffer_seconds: state.recBufferSec,
+      hotkey: state.hotkey || "Alt+F10",
+      auto_capture_all_apps: $("recAutoApps").checked,
+      capture_system_audio: false,
+      capture_mic: $("recCaptureMic").checked,
+      mic_device_id: $("recMicSelect").value || "default",
+      audio_apps: manualApps.map((a) => a.process),
+      selected_audio_apps: manualApps,
+    };
+  }
+
+  function updateRecorderUI(st) {
+    state.recState = st;
+    const isLive = st.mode !== "idle";
+    const isReplay = st.mode === "replay";
+
+    $("recorderPill").classList.toggle("live", isLive);
+    $("navRecBadge").classList.toggle("hidden", !isLive);
+    $("btnPillSaveReplay").classList.toggle("hidden", !isReplay);
+    $("recIdleControls").classList.toggle("hidden", isLive);
+    $("recLivePanel").classList.toggle("hidden", !isLive);
+    $("btnSaveReplayNow").classList.toggle("hidden", !isReplay);
+
+    const hk = st.settings?.hotkey || state.hotkey || "Alt+F10";
+    if (!isLive) {
+      $("recPillTitle").textContent = "Rejestrator gotowy";
+      $("recPillSub").textContent = `${hk} • Auto-Audio`;
+      clearInterval(recTimerHandle);
+      recTimerHandle = null;
+    } else {
+      $("recPillTitle").textContent = isReplay ? "Bufor Replay" : "Nagrywanie";
+      $("recLiveStatusText").textContent = isReplay ? `Bufor Replay • ${hk}` : "Nagrywanie pliku";
+      $("recLiveTracks").textContent = (st.tracks || []).length ? `Ścieżki: ${st.tracks.join(", ")}` : "";
+
+      const startTs = Date.now() - (st.elapsed_sec || 0) * 1000;
+      clearInterval(recTimerHandle);
+      const tick = () => {
+        const s = Math.max(0, Math.floor((Date.now() - startTs) / 1000));
+        const txt = fmtMinSec(s);
+        $("recLiveTimer").textContent = txt;
+        $("recPillSub").textContent = isReplay ? `${txt} • ${hk}` : `REC ${txt}`;
+      };
+      tick();
+      recTimerHandle = setInterval(tick, 1000);
+    }
+  }
+
+  // ==================== 3. STEELSERIES GG NLE EDITOR + LIVE MULTI-TRACK AUDIO ====================
+  const video = $("videoPlayer");
+  let planDebounce = null;
+  let audioCtx = null;
+  let liveTrackPlayers = [];
+
+  function teardownLiveAudio() {
+    for (const p of liveTrackPlayers) {
+      try { p.el.pause(); p.el.removeAttribute("src"); p.el.load(); } catch {}
+    }
+    liveTrackPlayers = [];
+    if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; }
+    video.muted = false;
+  }
+
+  function setupLiveAudioMixer(clip) {
+    teardownLiveAudio();
+    const tracks = clip.audio_tracks || [];
+    if (!tracks.length) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+      video.muted = true;
+      for (const t of tracks) {
+        const aEl = document.createElement("audio");
+        aEl.crossOrigin = "anonymous";
+        aEl.preload = "auto";
+        aEl.src = `/api/clips/${clip.id}/audio/${t.index}`;
+        const src = audioCtx.createMediaElementSource(aEl);
+        const gain = audioCtx.createGain();
+        gain.gain.value = 1.0;
+        src.connect(gain);
+        gain.connect(audioCtx.destination);
+        liveTrackPlayers.push({ index: t.index, el: aEl, gainNode: gain });
+      }
+      applyLiveAudioGains();
+    } catch {
+      teardownLiveAudio();
+    }
+  }
+
+  function applyLiveAudioGains() {
+    if (!liveTrackPlayers.length || !audioCtx) return;
+    const curT = video.currentTime || 0;
+    for (const p of liveTrackPlayers) {
+      const cfg = state.trackMix.find((x) => x.index === p.index) || { volume: 1.0, muted: false };
+      let vol = cfg.muted ? 0.0 : cfg.volume;
+      if (vol > 0) {
+        for (const seg of state.muteSegments) {
+          if (curT >= seg.start && curT <= seg.end && (seg.track === null || seg.track === p.index)) {
+            vol = 0.0;
+            break;
+          }
+        }
+      }
+      p.gainNode.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.015);
+    }
+  }
+
+  function syncAudioPlayers(force = false) {
+    if (!liveTrackPlayers.length) return;
+    const vt = video.currentTime || 0;
+    for (const p of liveTrackPlayers) {
+      if (force || Math.abs((p.el.currentTime || 0) - vt) > 0.14) {
+        try { p.el.currentTime = vt; } catch {}
+      }
+    }
+  }
+
+  function openEditor(clip) {
+    state.activeClip = clip;
+    state.trimStart = 0;
+    state.trimEnd = Math.max(clip.duration || 1, 0.5);
+    state.muteSegments = [];
+    state.outputFormat = "mp4";
+    state.targetMb = 10;
+    state.isCustomMb = false;
+    state.aspectRatio = "original";
+    state.cropX = 0.5;
+    state.lastResultPath = null;
+
+    state.trackMix = (clip.audio_tracks || []).map((t) => ({
+      index: t.index,
+      title: t.title,
+      volume: 1.0,
+      muted: false,
+      denoise: false,
+      peaks: null,
+    }));
+
+    setView("editor");
+    $("progressBox").classList.add("hidden");
+    $("resultBox").classList.add("hidden");
+
+    // Top metadata bar (Screenshot 2)
+    $("metaCreated").textContent = fmtDateLong(clip.mtime);
+    $("metaQuality").textContent = `${clip.height}p, ${Math.round(clip.fps || 60)} FPS`;
+    $("metaSize").textContent = fmtBytes(clip.size);
+    $("btnRevealOriginal").textContent = clip.path;
+    $("btnRevealOriginal").title = clip.path;
+
+    // Right inspector fields
+    $("metaTitleInput").value = clip.title;
+    $("metaDescInput").value = clip.description || "";
+    $("metaGameInput").value = clip.game_name;
+    $("btnEditorStar").classList.toggle("active", Boolean(clip.favorite));
+    updateEditorFolderDropdown();
+
+    $("optFormat").value = "mp4";
+    $("optTargetPreset").value = "10";
+    $("customMbRow").classList.add("hidden");
+    $("optResolution").value = "auto";
+    $("optFps").value = "auto";
+    $("optCropX").value = "50";
+    $("cropXLabel").textContent = "50%";
+    $("cropSliderGroup").classList.add("hidden");
+    document.querySelectorAll("#aspectCards .aspect-card").forEach((c) => c.classList.toggle("active", c.dataset.aspect === "original"));
+
+    video.src = `/api/clips/${clip.id}/stream`;
+    video.load();
+    setupLiveAudioMixer(clip);
+
+    renderAudioLanes();
+    renderMuteSegments();
+    updateCropOverlay();
+    renderRuler();
+    updateTimelineUI();
+    requestCompressionPlan();
+
+    // Fetch real waveform peaks asynchronously for each audio track
+    for (const tr of state.trackMix) {
+      fetchTrackPeaks(clip.id, tr);
+    }
+  }
+
+  async function fetchTrackPeaks(clipId, tr) {
+    try {
+      const res = await api(`/api/clips/${clipId}/peaks/${tr.index}`);
+      if (state.activeClip?.id !== clipId) return;
+      tr.peaks = res.peaks || [];
+      drawTrackWaveform(tr);
+    } catch {}
+  }
+
+  function updateEditorFolderDropdown() {
+    const sel = $("editorFolderSelect");
+    sel.innerHTML = `<option value="">Brak</option>`;
+    for (const f of state.folders) {
+      const opt = document.createElement("option");
+      opt.value = f.id;
+      opt.textContent = f.name;
+      sel.appendChild(opt);
+    }
+    if (state.activeClip) sel.value = state.activeClip.folder_id || "";
+  }
+
+  function getClipDuration() {
+    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    return state.activeClip?.duration || 1;
+  }
+
+  function renderRuler() {
+    const ruler = $("nleRuler");
+    ruler.innerHTML = "";
+    const total = Math.max(getClipDuration(), 1);
+    const step = total <= 20 ? 5 : total <= 90 ? 10 : total <= 300 ? 30 : 60;
+    for (let t = 0; t <= total; t += step) {
+      const tick = document.createElement("span");
+      tick.className = "ruler-tick";
+      tick.style.left = `${(t / total) * 100}%`;
+      tick.textContent = fmtMinSec(t);
+      ruler.appendChild(tick);
+    }
+  }
+
+  function renderAudioLanes() {
+    const container = $("audioLanesContainer");
+    container.innerHTML = "";
+    for (let i = 0; i < state.trackMix.length; i++) {
+      const tr = state.trackMix[i];
+      const col = TRACK_COLORS[i % TRACK_COLORS.length];
+      const pct = Math.round(tr.volume * 100);
+
+      const row = document.createElement("div");
+      row.className = "nle-row nle-audio-row";
+      row.innerHTML = `
+        <div class="nle-track-head">
+          <div class="audio-head-top">
+            <span class="audio-head-name" style="color:${col.label}"></span>
+            <span class="audio-head-pct">${tr.muted ? "MUTE" : `${pct}%`}</span>
+          </div>
+          <div class="audio-head-controls">
+            <button class="track-mute-btn ${tr.muted ? "muted" : ""}" type="button" title="Wycisz ścieżkę">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                ${tr.muted
+                  ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`
+                  : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/><path d="M19.07 4.93a10 10 0 010 14.14"/>`}
+              </svg>
+            </button>
+            <input type="range" class="track-vol-slider" style="accent-color:${col.label}" min="0" max="200" step="5" value="${pct}" />
+            <button class="track-denoise-btn ${tr.denoise ? "active" : ""}" type="button" title="Odszumianie i wyrównanie głosu (Denoise + Voice Compressor FFmpeg)">Denoise</button>
+          </div>
+        </div>
+        <div class="nle-lane nle-audio-lane" data-track-lane="${tr.index}">
+          <canvas class="waveform-canvas" id="waveCanvas_${tr.index}"></canvas>
+        </div>
+      `;
+
+      row.querySelector(".audio-head-name").textContent = tr.title;
+      const pctEl = row.querySelector(".audio-head-pct");
+      const slider = row.querySelector("input");
+      const muteBtn = row.querySelector(".track-mute-btn");
+      const denoiseBtn = row.querySelector(".track-denoise-btn");
+
+      denoiseBtn.addEventListener("click", () => {
+        tr.denoise = !tr.denoise;
+        denoiseBtn.classList.toggle("active", tr.denoise);
+        toast(tr.denoise
+          ? `Włączono odszumianie i wyrównanie głosu na: ${tr.title}`
+          : `Wyłączono odszumianie na: ${tr.title}`);
+      });
+
+      slider.addEventListener("input", () => {
+        const v = parseInt(slider.value, 10);
+        tr.volume = v / 100;
+        tr.muted = v === 0;
+        pctEl.textContent = tr.muted ? "MUTE" : `${v}%`;
+        muteBtn.classList.toggle("muted", tr.muted);
+        applyLiveAudioGains();
+        drawTrackWaveform(tr);
+      });
+
+      muteBtn.addEventListener("click", () => {
+        tr.muted = !tr.muted;
+        if (!tr.muted && tr.volume === 0) tr.volume = 1.0;
+        renderAudioLanes();
+        applyLiveAudioGains();
+      });
+
+      const lane = row.querySelector(".nle-audio-lane");
+      lane.addEventListener("pointerdown", (e) => {
+        const rect = lane.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+        video.currentTime = ratio * getClipDuration();
+        updateTimelineUI();
+      });
+
+      container.appendChild(row);
+      requestAnimationFrame(() => drawTrackWaveform(tr));
+    }
+  }
+
+  function drawTrackWaveform(tr) {
+    const canvas = $(`waveCanvas_${tr.index}`);
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    const w = rect.width;
+    const h = rect.height;
+    const total = Math.max(getClipDuration(), 0.5);
+    const startX = (state.trimStart / total) * w;
+    const endX = (state.trimEnd / total) * w;
+    const col = TRACK_COLORS[tr.index % TRACK_COLORS.length];
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Highlighted selection region background (like SteelSeries GG!)
+    ctx.fillStyle = tr.muted ? "rgba(255,255,255,0.03)" : col.bg;
+    ctx.fillRect(startX, 2, Math.max(2, endX - startX), h - 4);
+
+    // Center baseline
+    ctx.strokeStyle = "rgba(255,255,255,0.07)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    // Waveform bars
+    const peaks = tr.peaks;
+    if (peaks && peaks.length > 0) {
+      const barW = w / peaks.length;
+      const gainVis = tr.muted ? 0.15 : Math.min(1.35, Math.max(0.25, tr.volume));
+      for (let i = 0; i < peaks.length; i++) {
+        const x = i * barW;
+        const inSel = x >= startX && x <= endX;
+        const amp = Math.min(1, peaks[i] * gainVis);
+        const bh = Math.max(2, amp * (h - 10));
+        ctx.fillStyle = tr.muted
+          ? "rgba(148, 163, 184, 0.2)"
+          : inSel ? col.stroke : "rgba(148, 163, 184, 0.35)";
+        ctx.fillRect(x, (h - bh) / 2, Math.max(1.2, barW - 0.8), bh);
+      }
+    }
+
+    // Segment Mute Red Overlays
+    for (const seg of state.muteSegments) {
+      if (seg.track !== null && seg.track !== tr.index) continue;
+      const sx = (seg.start / total) * w;
+      const ex = (seg.end / total) * w;
+      if (ex <= sx) continue;
+      ctx.fillStyle = "rgba(239, 68, 68, 0.34)";
+      ctx.fillRect(sx, 0, ex - sx, h);
+      ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+      ctx.strokeRect(sx + 0.5, 0.5, ex - sx - 1, h - 1);
+    }
+  }
+
+  function redrawAllWaveforms() {
+    for (const tr of state.trackMix) drawTrackWaveform(tr);
+  }
+
+  function updateTimelineUI() {
+    if (!state.activeClip) return;
+    const total = Math.max(getClipDuration(), 0.5);
+    const sPct = Math.min(100, Math.max(0, (state.trimStart / total) * 100));
+    const ePct = Math.min(100, Math.max(0, (state.trimEnd / total) * 100));
+    const cPct = Math.min(100, Math.max(0, ((video.currentTime || 0) / total) * 100));
+
+    $("trimBracket").style.left = `${sPct}%`;
+    $("trimBracket").style.width = `${Math.max(0.5, ePct - sPct)}%`;
+    $("nlePlayhead").style.left = `${cPct}%`;
+
+    $("nleTimecode").textContent = `${fmtMinSec(video.currentTime || 0)} / ${fmtMinSec(total)}`;
+    $("nleTrimLen").textContent = `${Math.max(state.trimEnd - state.trimStart, 0.5).toFixed(1)} s`;
+    $("videoTrackRange").textContent = `${fmtTime(state.trimStart)} – ${fmtTime(state.trimEnd)}`;
+    redrawAllWaveforms();
+  }
+
+  // Timeline drag handling
+  let dragMode = null;
+  const videoLane = $("videoLane");
+  function timeAtX(laneEl, clientX) {
+    const r = laneEl.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * getClipDuration();
+  }
+
+  $("handleLeft").addEventListener("pointerdown", (e) => { e.stopPropagation(); dragMode = "left"; videoLane.setPointerCapture(e.pointerId); });
+  $("handleRight").addEventListener("pointerdown", (e) => { e.stopPropagation(); dragMode = "right"; videoLane.setPointerCapture(e.pointerId); });
+  videoLane.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".trim-grip")) return;
+    dragMode = "playhead";
+    videoLane.setPointerCapture(e.pointerId);
+    video.currentTime = timeAtX(videoLane, e.clientX);
+    updateTimelineUI();
+  });
+  videoLane.addEventListener("pointermove", (e) => {
+    if (!dragMode || !state.activeClip) return;
+    const t = timeAtX(videoLane, e.clientX);
+    if (dragMode === "left") {
+      state.trimStart = Math.min(Math.max(0, t), state.trimEnd - 0.5);
+      video.currentTime = state.trimStart;
+      updateTimelineUI();
+      schedulePlan();
+    } else if (dragMode === "right") {
+      state.trimEnd = Math.max(Math.min(getClipDuration(), t), state.trimStart + 0.5);
+      video.currentTime = Math.max(state.trimStart, state.trimEnd - 0.15);
+      updateTimelineUI();
+      schedulePlan();
+    } else if (dragMode === "playhead") {
+      video.currentTime = t;
+      updateTimelineUI();
+    }
+  });
+  videoLane.addEventListener("pointerup", () => { dragMode = null; });
+
+  $("nleRuler").addEventListener("pointerdown", (e) => {
+    video.currentTime = timeAtX($("nleRuler"), e.clientX);
+    updateTimelineUI();
+  });
+
+  // Playback events
+  function updatePlayIcons() {
+    const playing = !video.paused && !video.ended;
+    $("iconPlay").classList.toggle("hidden", playing);
+    $("iconPause").classList.toggle("hidden", !playing);
+    $("videoStage").classList.toggle("paused", !playing);
+  }
+
+  function togglePlay() {
+    if (!state.activeClip) return;
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    if (video.paused) {
+      if (video.currentTime < state.trimStart || video.currentTime >= state.trimEnd - 0.05)
+        video.currentTime = state.trimStart;
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  }
+
+  video.addEventListener("play", () => {
+    updatePlayIcons();
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    syncAudioPlayers(true);
+    for (const p of liveTrackPlayers) p.el.play().catch(() => {});
+  });
+  video.addEventListener("pause", () => {
+    updatePlayIcons();
+    for (const p of liveTrackPlayers) p.el.pause();
+  });
+  video.addEventListener("seeked", () => { syncAudioPlayers(true); applyLiveAudioGains(); });
+  video.addEventListener("loadedmetadata", () => {
+    if (!state.activeClip) return;
+    const d = getClipDuration();
+    if (state.trimEnd > d || state.trimEnd <= 0.5) state.trimEnd = d;
+    renderRuler();
+    updateCropOverlay();
+    updateTimelineUI();
+    requestCompressionPlan();
+  });
+  video.addEventListener("timeupdate", () => {
+    if (!state.activeClip) return;
+    if (video.currentTime >= state.trimEnd) {
+      if (state.loopTrim) { video.currentTime = state.trimStart; syncAudioPlayers(true); }
+      else { video.pause(); video.currentTime = state.trimEnd; }
+    }
+    syncAudioPlayers(false);
+    applyLiveAudioGains();
+    updateTimelineUI();
+  });
+
+  // Crop overlay
+  const ASPECT_MAP = { "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
+  function updateCropOverlay() {
+    const ov = $("cropOverlay");
+    const r = ASPECT_MAP[state.aspectRatio];
+    if (!r || !state.activeClip) { ov.classList.add("hidden"); return; }
+    ov.classList.remove("hidden");
+    const srcR = (state.activeClip.width || 1920) / (state.activeClip.height || 1080);
+    const boxW = Math.min(100, (r / srcR) * 100);
+    const free = Math.max(0, 100 - boxW);
+    const l = free * state.cropX;
+    $("cropShadeLeft").style.width = `${l}%`;
+    $("cropBox").style.width = `${boxW}%`;
+    $("cropShadeRight").style.width = `${free - l}%`;
+    $("cropBadge").textContent = state.aspectRatio;
+  }
+
+  let cropDrag = false, cropStartX = 0, cropVal0 = 0.5;
+  $("cropBox").addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    cropDrag = true; cropStartX = e.clientX; cropVal0 = state.cropX;
+    $("cropBox").setPointerCapture(e.pointerId);
+  });
+  $("cropBox").addEventListener("pointermove", (e) => {
+    if (!cropDrag) return;
+    const wRect = $("videoWrapper").getBoundingClientRect();
+    const bRect = $("cropBox").getBoundingClientRect();
+    const movable = Math.max(1, wRect.width - bRect.width);
+    state.cropX = Math.min(1, Math.max(0, cropVal0 + (e.clientX - cropStartX) / movable));
+    const pct = Math.round(state.cropX * 100);
+    $("optCropX").value = String(pct);
+    $("cropXLabel").textContent = `${pct}%`;
+    updateCropOverlay();
+  });
+  $("cropBox").addEventListener("pointerup", () => { cropDrag = false; });
+
+  // Segment Mutes
+  function addMuteSegment() {
+    if (!state.activeClip) return;
+    const total = getClipDuration();
+    const cur = video.currentTime || state.trimStart;
+    const s = Math.max(state.trimStart, Math.min(cur, total - 0.5));
+    const e = Math.min(state.trimEnd, s + 3.0);
+    state.muteSegments.push({ id: Math.random().toString(36).slice(2, 8), start: Number(s.toFixed(1)), end: Number(Math.max(e, s + 0.5).toFixed(1)), track: null });
+    renderMuteSegments();
+    updateTimelineUI();
+    applyLiveAudioGains();
+  }
+
+  function renderMuteSegments() {
+    const bar = $("muteSegmentsBar");
+    const list = $("muteSegmentsList");
+    list.innerHTML = "";
+    bar.classList.toggle("hidden", state.muteSegments.length === 0);
+    for (const seg of state.muteSegments) {
+      const pill = document.createElement("div");
+      pill.className = "mute-pill";
+      const opts = [`<option value="all">Wszystkie</option>`]
+        .concat(state.trackMix.map((t) => `<option value="${t.index}">${t.title}</option>`))
+        .join("");
+      pill.innerHTML = `
+        <input type="number" step="0.1" value="${seg.start}" data-f="start" />
+        <span>–</span>
+        <input type="number" step="0.1" value="${seg.end}" data-f="end" />
+        <select>${opts}</select>
+        <button type="button">✕</button>
+      `;
+      const sel = pill.querySelector("select");
+      sel.value = seg.track === null ? "all" : String(seg.track);
+      pill.querySelector('[data-f="start"]').addEventListener("change", (e) => {
+        seg.start = Math.max(0, parseFloat(e.target.value) || 0);
+        if (seg.end <= seg.start) seg.end = Number((seg.start + 0.5).toFixed(1));
+        updateTimelineUI(); applyLiveAudioGains();
+      });
+      pill.querySelector('[data-f="end"]').addEventListener("change", (e) => {
+        seg.end = Math.max(seg.start + 0.2, parseFloat(e.target.value) || seg.start + 1);
+        updateTimelineUI(); applyLiveAudioGains();
+      });
+      sel.addEventListener("change", () => {
+        seg.track = sel.value === "all" ? null : parseInt(sel.value, 10);
+        updateTimelineUI(); applyLiveAudioGains();
+      });
+      pill.querySelector("button").addEventListener("click", () => {
+        state.muteSegments = state.muteSegments.filter((x) => x.id !== seg.id);
+        renderMuteSegments(); updateTimelineUI(); applyLiveAudioGains();
+      });
+      list.appendChild(pill);
+    }
+  }
+
+  // Compression Plan & Export
+  function getTargetMb(forceUnlimited = false) {
+    if (forceUnlimited) return 0;
+    if (state.isCustomMb) {
+      const v = parseFloat($("customMbInput").value);
+      return Number.isFinite(v) ? Math.min(Math.max(v, 2), 500) : 10;
+    }
+    return state.targetMb;
+  }
+
+  function getExportPayload(forceUnlimited = false) {
+    const rVal = $("optResolution").value;
+    const fVal = $("optFps").value;
+    return {
+      clip_id: state.activeClip.id,
+      start: Number(state.trimStart.toFixed(3)),
+      end: Number(state.trimEnd.toFixed(3)),
+      target_mb: getTargetMb(forceUnlimited),
+      output_format: state.outputFormat,
+      aspect_ratio: state.aspectRatio,
+      crop_x: Number(state.cropX.toFixed(3)),
+      mute_audio: false,
+      track_mix: state.trackMix.map((t) => ({ index: t.index, volume: t.volume, muted: t.muted, denoise: Boolean(t.denoise) })),
+      mute_segments: state.muteSegments.map((s) => ({ start: s.start, end: s.end, track: s.track })),
+      max_height: rVal === "auto" ? null : parseInt(rVal, 10),
+      max_fps: fVal === "auto" ? null : parseInt(fVal, 10),
+      copy_to_clipboard: $("optCopyClipboard").checked,
+    };
+  }
+
+  function schedulePlan() { clearTimeout(planDebounce); planDebounce = setTimeout(requestCompressionPlan, 80); }
+
+  async function requestCompressionPlan() {
+    if (!state.activeClip) return;
+    const opts = getExportPayload(false);
+    const fmt = opts.output_format.toUpperCase();
+    $("btnDiscordLabel").textContent = opts.output_format === "gif"
+      ? "Eksportuj GIF"
+      : opts.target_mb > 0 ? `Pod Discorda (${opts.target_mb} MB)` : `Eksportuj ${fmt}`;
+
+    try {
+      const p = await api("/api/plan", { method: "POST", body: JSON.stringify(opts) });
+      $("planRes").textContent = `${p.out_width}×${p.out_height} @ ${p.out_fps}fps`;
+      $("planBitrate").textContent = p.output_format === "gif" ? "GIF 256" : `${p.video_kbps}k / ${p.audio_kbps}k`;
+      $("planEncoder").textContent = p.encoder === "h264_nvenc" ? "GPU NVENC" : p.encoder;
+    } catch {}
+  }
+
+  async function runExport(forceUnlimited = false) {
+    if (!state.activeClip || state.compressing) return;
+    state.compressing = true;
+    video.pause();
+    $("btnCompressDiscord").disabled = true;
+    $("resultBox").classList.add("hidden");
+    $("progressBox").classList.remove("hidden");
+    $("progressStage").textContent = "Uruchamianie FFmpeg...";
+    $("progressPct").textContent = "5%";
+    $("progressBar").style.width = "5%";
+
+    try {
+      const data = await api("/api/compress", { method: "POST", body: JSON.stringify(getExportPayload(forceUnlimited)) });
+      $("progressBar").style.width = "100%";
+      $("progressPct").textContent = "100%";
+      const exp = data.export;
+      state.lastResultPath = exp.output_path;
+      state.history = data.history || state.history;
+      renderHistory();
+      $("historyCount").textContent = String(state.history.length);
+
+      $("resultBox").classList.remove("hidden");
+      $("resultTitle").textContent = data.copied_to_clipboard
+        ? `Gotowe w ${exp.elapsed_sec} s — skopiowano (Ctrl+V)`
+        : `Zapisano w ${exp.elapsed_sec} s`;
+      $("resultStats").textContent = `${exp.size_mb} MB • ${exp.resolution} • ${(exp.format || "mp4").toUpperCase()}`;
+      toast(data.copied_to_clipboard ? `Skopiowano (${exp.size_mb} MB) — wklej Ctrl+V na Discordzie` : `Zapisano ${exp.filename}`, "success");
+    } catch (e) {
+      toast(`Błąd eksportu: ${e.message}`, "error");
+      $("progressBox").classList.add("hidden");
+    } finally {
+      state.compressing = false;
+      $("btnCompressDiscord").disabled = false;
+    }
+  }
+
+  // ==================== SETTINGS & HISTORY ====================
+  function openModal(id) { $(id).classList.remove("hidden"); }
+  function closeModal(id) { $(id).classList.add("hidden"); }
+
+  function renderWatchedFolders() {
+    const list = $("watchedFoldersList");
+    list.innerHTML = "";
+    for (const folder of state.status?.watch_folders || []) {
+      const row = document.createElement("div");
+      row.className = "folder-item";
+      row.innerHTML = `<code></code><button class="btn-danger btn-xs" type="button">Usuń</button>`;
+      row.querySelector("code").textContent = folder;
+      row.querySelector("button").addEventListener("click", async () => {
+        await api("/api/folders/remove", { method: "POST", body: JSON.stringify({ path: folder }) });
+        await loadStatus();
+        await loadLibrary(true);
+      });
+      list.appendChild(row);
+    }
+  }
+
+  function renderHistory() {
+    const list = $("historyList");
+    list.innerHTML = "";
+    if (!state.history.length) {
+      list.innerHTML = `<div class="tiny-label">Brak wyeksportowanych klipów.</div>`;
+      return;
+    }
+    for (const item of state.history) {
+      const row = document.createElement("div");
+      row.className = "history-item";
+      row.innerHTML = `
+        <div class="history-info">
+          <strong></strong>
+          <span>${item.game_name} • ${item.size_mb} MB • ${item.duration}s • ${item.resolution}</span>
+        </div>
+        <div class="history-actions">
+          <button class="btn-primary btn-xs" data-copy type="button">Kopiuj (Ctrl+V)</button>
+          <button class="btn-secondary btn-xs" data-reveal type="button">Folder</button>
+        </div>
+      `;
+      row.querySelector("strong").textContent = item.filename;
+      row.querySelector("[data-copy]").addEventListener("click", async () => {
+        await api("/api/clipboard/copy", { method: "POST", body: JSON.stringify({ path: item.output_path }) });
+        toast("Skopiowano do schowka (Ctrl+V)", "success");
+      });
+      row.querySelector("[data-reveal]").addEventListener("click", () => {
+        api("/api/explorer/reveal", { method: "POST", body: JSON.stringify({ path: item.output_path }) }).catch(() => {});
+      });
+      list.appendChild(row);
+    }
+  }
+
+  async function saveClipMetadata() {
+    if (!state.activeClip) return;
+    const title = $("metaTitleInput").value.trim();
+    const desc = $("metaDescInput").value.trim();
+    const game = $("metaGameInput").value.trim();
+    await api(`/api/clips/${state.activeClip.id}/meta`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        custom_title: title,
+        description: desc,
+        game_override: game !== state.activeClip.game_name ? game : undefined,
+      }),
+    });
+    await loadLibrary(true);
+    toast("Zapisano szczegóły klipu", "success");
+  }
+
+  // ==================== EVENT WIRING ====================
+  $("navAllClips").addEventListener("click", () => { state.navFilter = "all"; setView("gallery"); renderGallery(); });
+  $("navFavorites").addEventListener("click", () => { state.navFilter = "favorites"; setView("gallery"); renderGallery(); });
+  $("navRecorder").addEventListener("click", () => setView("recorder"));
+  $("btnEmptyGoRecorder").addEventListener("click", () => setView("recorder"));
+
+  // Settings triggers (sidebar + gallery topbar + editor topbar — works in fullscreen!)
+  ["btnOpenSettings", "btnTopSettings", "btnEditorSettings", "btnEmptyOpenSettings"].forEach((id) => {
+    $(id)?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadStatus();
+      openModal("settingsModal");
+    });
+  });
+
+  $("btnOpenHistory").addEventListener("click", () => openModal("historyModal"));
+  $("btnRescan").addEventListener("click", async () => {
+    toast("Odświeżanie biblioteki...");
+    await api("/api/rescan", { method: "POST" });
+    await loadLibrary(true);
+    toast(`Zindeksowano ${state.clips.length} klipów`, "success");
+  });
+
+  $("searchInput").addEventListener("input", (e) => { state.searchQuery = e.target.value; renderGallery(); });
+  $("sourceFilterPills").addEventListener("click", (e) => {
+    const b = e.target.closest(".seg-sm");
+    if (!b) return;
+    state.sourceFilter = b.dataset.source;
+    document.querySelectorAll("#sourceFilterPills .seg-sm").forEach((x) => x.classList.toggle("active", x === b));
+    renderGallery();
+  });
+  $("sortSelect").addEventListener("change", (e) => { state.sortBy = e.target.value; renderGallery(); });
+
+  // Custom folders
+  $("btnNewUserFolder").addEventListener("click", () => { $("newFolderName").value = ""; openModal("newFolderModal"); setTimeout(() => $("newFolderName").focus(), 40); });
+  $("btnCreateFolderConfirm").addEventListener("click", async () => {
+    const name = $("newFolderName").value.trim();
+    if (!name) return;
+    await api("/api/user-folders", { method: "POST", body: JSON.stringify({ name }) });
+    closeModal("newFolderModal");
+    await loadLibrary(true);
+    toast(`Utworzono folder „${name}”`, "success");
+  });
+
+  // Recorder events
+  $("recPickerTabs").addEventListener("click", (e) => {
+    const b = e.target.closest(".picker-tab");
+    if (!b) return;
+    state.recPickerTab = b.dataset.tab;
+    updatePickerTabsUI();
+    renderSourcePreviews();
+  });
+  $("btnRefreshRecSources").addEventListener("click", loadRecorderSources);
+  $("recQualityPills").addEventListener("click", (e) => { const b = e.target.closest(".seg-q"); if (b) setRecQuality(b.dataset.q); });
+  $("recBufferSlider").addEventListener("input", (e) => setRecBufferSec(e.target.value));
+  $("recBufferChips").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (c) setRecBufferSec(c.dataset.sec); });
+  $("recAutoApps").addEventListener("change", renderAudioAppsList);
+
+  $("btnStartReplay").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/recorder/start", { method: "POST", body: JSON.stringify({ mode: "replay", settings: collectRecorderSettings() }) });
+      updateRecorderUI(r.state);
+      toast("Bufor Replay uruchomiony", "success");
+    } catch (e) { toast(e.message, "error"); }
+  });
+  $("btnStartDirect").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/recorder/start", { method: "POST", body: JSON.stringify({ mode: "recording", settings: collectRecorderSettings() }) });
+      updateRecorderUI(r.state);
+      toast("Nagrywanie rozpoczęte", "success");
+    } catch (e) { toast(e.message, "error"); }
+  });
+  async function saveReplayNow() {
+    try {
+      const r = await api("/api/recorder/save-replay", { method: "POST", body: JSON.stringify({}) });
+      toast(`Zapisano klip: ${r.filename}`, "success");
+    } catch (e) { toast(e.message, "error"); }
+  }
+  $("btnSaveReplayNow").addEventListener("click", saveReplayNow);
+  $("btnPillSaveReplay").addEventListener("click", saveReplayNow);
+  $("btnStopRecorder").addEventListener("click", async () => {
+    const r = await api("/api/recorder/stop", { method: "POST" });
+    updateRecorderUI(r.state);
+    toast("Nagrywanie zatrzymane");
+  });
+
+  // Editor events
+  $("btnBackToGallery").addEventListener("click", () => setView("gallery"));
+  $("btnCloseEditorX").addEventListener("click", () => setView("gallery"));
+  $("btnRevealOriginal").addEventListener("click", () => {
+    if (state.activeClip) api("/api/explorer/reveal", { method: "POST", body: JSON.stringify({ path: state.activeClip.path }) }).catch(() => {});
+  });
+  $("btnPlayPause").addEventListener("click", togglePlay);
+  $("videoStage").addEventListener("click", (e) => { if (!e.target.closest(".crop-box")) togglePlay(); });
+  $("btnStepBack").addEventListener("click", () => { video.currentTime = Math.max(0, video.currentTime - 1); updateTimelineUI(); });
+  $("btnStepFwd").addEventListener("click", () => { video.currentTime = Math.min(getClipDuration(), video.currentTime + 1); updateTimelineUI(); });
+  $("btnSetIn").addEventListener("click", () => { state.trimStart = Math.min(video.currentTime, state.trimEnd - 0.5); updateTimelineUI(); schedulePlan(); });
+  $("btnSetOut").addEventListener("click", () => { state.trimEnd = Math.max(video.currentTime, state.trimStart + 0.5); updateTimelineUI(); schedulePlan(); });
+  $("btnLoopTrim").addEventListener("click", () => { state.loopTrim = !state.loopTrim; $("btnLoopTrim").classList.toggle("active", state.loopTrim); });
+  $("btnAddMuteSegment").addEventListener("click", addMuteSegment);
+
+  document.querySelectorAll(".chip-xs").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (!state.activeClip) return;
+      const last = parseInt(b.dataset.last, 10);
+      const total = getClipDuration();
+      state.trimStart = last === 0 ? 0 : Math.max(0, total - last);
+      state.trimEnd = total;
+      video.currentTime = state.trimStart;
+      updateTimelineUI();
+      requestCompressionPlan();
+    });
+  });
+
+  $("aspectCards").addEventListener("click", (e) => {
+    const c = e.target.closest(".aspect-card");
+    if (!c) return;
+    state.aspectRatio = c.dataset.aspect;
+    document.querySelectorAll("#aspectCards .aspect-card").forEach((x) => x.classList.toggle("active", x === c));
+    $("cropSliderGroup").classList.toggle("hidden", state.aspectRatio === "original");
+    updateCropOverlay();
+    requestCompressionPlan();
+  });
+  $("optCropX").addEventListener("input", (e) => {
+    state.cropX = parseInt(e.target.value, 10) / 100;
+    $("cropXLabel").textContent = `${e.target.value}%`;
+    updateCropOverlay();
+  });
+
+  $("metaTitleInput").addEventListener("change", saveClipMetadata);
+  $("metaDescInput").addEventListener("change", saveClipMetadata);
+  $("metaGameInput").addEventListener("change", saveClipMetadata);
+  $("btnEditorStar").addEventListener("click", async () => {
+    if (!state.activeClip) return;
+    const fav = !state.activeClip.favorite;
+    state.activeClip.favorite = fav;
+    $("btnEditorStar").classList.toggle("active", fav);
+    await api(`/api/clips/${state.activeClip.id}/meta`, { method: "PATCH", body: JSON.stringify({ favorite: fav }) });
+    await loadLibrary(true);
+  });
+  $("editorFolderSelect").addEventListener("change", async (e) => {
+    if (!state.activeClip) return;
+    await api(`/api/clips/${state.activeClip.id}/meta`, { method: "PATCH", body: JSON.stringify({ folder_id: e.target.value || null }) });
+    await loadLibrary(true);
+  });
+
+  $("optFormat").addEventListener("change", (e) => {
+    state.outputFormat = e.target.value;
+    $("targetLimitGroup").classList.toggle("hidden", state.outputFormat === "gif");
+    requestCompressionPlan();
+  });
+  $("optTargetPreset").addEventListener("change", (e) => {
+    if (e.target.value === "custom") {
+      state.isCustomMb = true;
+      $("customMbRow").classList.remove("hidden");
+    } else {
+      state.isCustomMb = false;
+      state.targetMb = parseFloat(e.target.value);
+      $("customMbRow").classList.add("hidden");
+    }
+    requestCompressionPlan();
+  });
+  $("customMbInput").addEventListener("input", schedulePlan);
+  $("optResolution").addEventListener("change", requestCompressionPlan);
+  $("optFps").addEventListener("change", requestCompressionPlan);
+
+  $("btnCompressDiscord").addEventListener("click", () => runExport(false));
+  $("btnExportMaxQuality").addEventListener("click", () => runExport(true));
+  $("btnRecopyResult").addEventListener("click", async () => {
+    if (state.lastResultPath) {
+      await api("/api/clipboard/copy", { method: "POST", body: JSON.stringify({ path: state.lastResultPath }) });
+      toast("Skopiowano do schowka (Ctrl+V)", "success");
+    }
+  });
+  $("btnRevealResult").addEventListener("click", () => {
+    if (state.lastResultPath) api("/api/explorer/reveal", { method: "POST", body: JSON.stringify({ path: state.lastResultPath }) }).catch(() => {});
+  });
+
+  // Settings Modal controls
+  async function updateConfig(patch) {
+    const res = await api("/api/config", { method: "POST", body: JSON.stringify(patch) });
+    applyTheme(res.config?.theme_preset || state.themePreset, res.accent_color);
+    await loadStatus();
+    if (state.activeClip) requestCompressionPlan();
+  }
+
+  $("themePresetGrid").addEventListener("click", (e) => {
+    const c = e.target.closest(".theme-card");
+    if (c) updateConfig({ theme_preset: c.dataset.themeId });
+  });
+  $("cfgDensityBtns")?.addEventListener("click", (e) => {
+    const b = e.target.closest(".seg-opt");
+    if (b) { applyUiPrefs(b.dataset.v, null, null); updateConfig({ ui_density: b.dataset.v }); }
+  });
+  $("cfgCornersBtns")?.addEventListener("click", (e) => {
+    const b = e.target.closest(".seg-opt");
+    if (b) { applyUiPrefs(null, b.dataset.v, null); updateConfig({ ui_corners: b.dataset.v }); }
+  });
+  $("cfgScaleBtns")?.addEventListener("click", (e) => {
+    const b = e.target.closest(".seg-opt");
+    if (b) { const sc = parseInt(b.dataset.v, 10); applyUiPrefs(null, null, sc); updateConfig({ ui_scale: sc }); }
+  });
+
+  $("btnCheckUpdates")?.addEventListener("click", async () => {
+    const btn = $("btnCheckUpdates");
+    btn.disabled = true;
+    btn.textContent = "Sprawdzanie...";
+    try {
+      const upd = await api("/api/update/check");
+      renderUpdateInfo(upd);
+      toast(upd.update_available ? `Dostępna aktualizacja v${upd.latest_version}` : `Masz najnowszą wersję (v${upd.current_version})`, "success");
+    } catch (e) {
+      toast(`Błąd sprawdzania aktualizacji: ${e.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sprawdź teraz";
+    }
+  });
+
+  async function triggerUpdateInstall() {
+    openModal("settingsModal");
+    $("updateProgressBox")?.classList.remove("hidden");
+    try {
+      await api("/api/update/install", { method: "POST" });
+      toast("Uruchamianie instalatora aktualizacji...", "success");
+    } catch (e) {
+      toast(`Błąd pobierania aktualizacji: ${e.message}`, "error");
+      $("updateProgressBox")?.classList.add("hidden");
+    }
+  }
+  $("btnInstallUpdate")?.addEventListener("click", triggerUpdateInstall);
+  $("btnSidebarInstallUpdate")?.addEventListener("click", triggerUpdateInstall);
+  $("cfgSyncWindhawk").addEventListener("change", (e) => updateConfig({ sync_windhawk_accent: e.target.checked }));
+  $("cfgToastNotif").addEventListener("change", (e) => updateConfig({ toast_notifications: e.target.checked }));
+  $("cfgClipSound").addEventListener("change", (e) => updateConfig({ clip_sound_enabled: e.target.checked }));
+  $("cfgStartWindows").addEventListener("change", (e) => updateConfig({ start_with_windows: e.target.checked }));
+  $("cfgStartMinimized").addEventListener("change", (e) => updateConfig({ start_minimized_replay: e.target.checked }));
+  $("cfgPreferNvenc").addEventListener("change", (e) => updateConfig({ prefer_nvenc: e.target.checked }));
+  $("btnTestToast").addEventListener("click", () => api("/api/toast/test", { method: "POST" }).catch(() => {}));
+  $("btnTestSound").addEventListener("click", () => api("/api/sound/test", { method: "POST" }).catch(() => {}));
+
+  // ==================== INTERACTIVE HOTKEY / MOUSE BUTTON RECORDER ====================
+  function setHotkeyUI(spec) {
+    state.hotkey = spec || "Alt+F10";
+    if ($("recHotkeyLabel")) $("recHotkeyLabel").textContent = state.hotkey;
+    if ($("cfgHotkeyLabel")) $("cfgHotkeyLabel").textContent = state.hotkey;
+    if (state.recState.mode === "idle" && $("recPillSub")) {
+      $("recPillSub").textContent = `${state.hotkey} • Auto-Audio`;
+    }
+  }
+
+  let activeHotkeyBtn = null;
+
+  function stopHotkeyCapture(restore = true) {
+    state.recordingHotkey = false;
+    window.removeEventListener("keydown", onCaptureKeyDown, true);
+    window.removeEventListener("mousedown", onCaptureMouseDown, true);
+    if (activeHotkeyBtn) {
+      activeHotkeyBtn.classList.remove("recording");
+      const sm = activeHotkeyBtn.querySelector("small");
+      if (sm) sm.textContent = "Zmień";
+      activeHotkeyBtn = null;
+    }
+    if (restore) setHotkeyUI(state.hotkey);
+  }
+
+  async function commitHotkey(spec) {
+    stopHotkeyCapture(false);
+    setHotkeyUI(spec);
+    try {
+      await api("/api/config", { method: "POST", body: JSON.stringify({ recorder: { hotkey: spec } }) });
+      toast(`Ustawiono skrót klipu: ${spec}`, "success");
+    } catch (e) {
+      toast(`Błąd zapisu skrótu: ${e.message}`, "error");
+    }
+  }
+
+  function normalizeCapturedKey(e) {
+    const code = e.code || "";
+    const key = e.key || "";
+    if (["Control", "Alt", "Shift", "Meta"].includes(key)) return null;
+    if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) return key;
+    if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+    if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+    if (code.startsWith("Numpad")) {
+      const rest = code.slice(6);
+      if (/^[0-9]$/.test(rest)) return `Numpad${rest}`;
+      if (rest === "Multiply") return "Numpad*";
+      if (rest === "Add") return "Numpad+";
+      if (rest === "Subtract") return "Numpad-";
+      if (rest === "Decimal") return "Numpad.";
+      if (rest === "Divide") return "Numpad/";
+    }
+    const map = {
+      Insert: "Insert", Delete: "Delete", Home: "Home", End: "End",
+      PageUp: "PageUp", PageDown: "PageDown", Pause: "Pause",
+      PrintScreen: "PrintScreen", ScrollLock: "ScrollLock", Space: "Space",
+      Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+      Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/"
+    };
+    return map[code] || map[key] || (key.length === 1 ? key.toUpperCase() : null);
+  }
+
+  function formatModPrefix(e) {
+    const mods = [];
+    if (e.ctrlKey) mods.push("Ctrl");
+    if (e.altKey) mods.push("Alt");
+    if (e.shiftKey) mods.push("Shift");
+    return mods;
+  }
+
+  function onCaptureKeyDown(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") { stopHotkeyCapture(true); return; }
+    const main = normalizeCapturedKey(e);
+    if (!main) return;
+    const parts = [...formatModPrefix(e), main];
+    commitHotkey(parts.join("+"));
+  }
+
+  function onCaptureMouseDown(e) {
+    // Allow Middle (1), Mouse4 (3), Mouse5 (4); ignore Left (0) / Right (2) so user can cancel cleanly
+    if (![1, 3, 4].includes(e.button)) {
+      if (!e.target.closest(".hotkey-btn")) stopHotkeyCapture(true);
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const btnName = e.button === 1 ? "Middle" : e.button === 3 ? "Mouse4" : "Mouse5";
+    const parts = [...formatModPrefix(e), btnName];
+    commitHotkey(parts.join("+"));
+  }
+
+  function startHotkeyCapture(btnEl) {
+    if (state.recordingHotkey) { stopHotkeyCapture(true); return; }
+    state.recordingHotkey = true;
+    activeHotkeyBtn = btnEl;
+    btnEl.classList.add("recording");
+    const span = btnEl.querySelector("span");
+    const sm = btnEl.querySelector("small");
+    if (span) span.textContent = "Wciśnij klawisz / Mouse4...";
+    if (sm) sm.textContent = "Esc = anuluj";
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    window.addEventListener("mousedown", onCaptureMouseDown, true);
+  }
+
+  $("recHotkeyBtn")?.addEventListener("click", (e) => { e.stopPropagation(); startHotkeyCapture($("recHotkeyBtn")); });
+  $("cfgHotkeyBtn")?.addEventListener("click", (e) => { e.stopPropagation(); startHotkeyCapture($("cfgHotkeyBtn")); });
+
+  // ==================== RIGHT-CLICK CLIP CONTEXT MENU ====================
+  const ctxMenu = $("clipContextMenu");
+
+  function hideClipContextMenu() {
+    ctxMenu.classList.add("hidden");
+    state.ctxClip = null;
+  }
+
+  function openClipContextMenu(clip, x, y) {
+    state.ctxClip = clip;
+    $("ctxFavLabel").textContent = clip.favorite ? "Usuń z Ulubionych" : "Dodaj do Ulubionych";
+
+    const fWrap = $("ctxFolderWrap");
+    const fList = $("ctxFolderList");
+    fList.innerHTML = "";
+    if (state.folders.length > 0) {
+      fWrap.classList.remove("hidden");
+      const noneBtn = document.createElement("button");
+      noneBtn.type = "button";
+      noneBtn.className = "ctx-item";
+      noneBtn.textContent = clip.folder_id ? "Bez folderu" : "✓ Bez folderu";
+      noneBtn.addEventListener("click", async () => {
+        const cid = clip.id;
+        hideClipContextMenu();
+        await api(`/api/clips/${cid}/meta`, { method: "PATCH", body: JSON.stringify({ folder_id: null }) });
+        await loadLibrary(true);
+      });
+      fList.appendChild(noneBtn);
+
+      for (const f of state.folders) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ctx-item";
+        b.textContent = (clip.folder_id === f.id ? "✓ " : "") + f.name;
+        b.addEventListener("click", async () => {
+          const cid = clip.id;
+          hideClipContextMenu();
+          await api(`/api/clips/${cid}/meta`, { method: "PATCH", body: JSON.stringify({ folder_id: f.id }) });
+          await loadLibrary(true);
+          toast(`Przeniesiono do folderu „${f.name}”`, "success");
+        });
+        fList.appendChild(b);
+      }
+    } else {
+      fWrap.classList.add("hidden");
+    }
+
+    ctxMenu.classList.remove("hidden");
+    const rect = ctxMenu.getBoundingClientRect();
+    const left = Math.min(x, window.innerWidth - rect.width - 10);
+    const top = Math.min(y, window.innerHeight - rect.height - 10);
+    ctxMenu.style.left = `${Math.max(8, left)}px`;
+    ctxMenu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!ctxMenu.classList.contains("hidden") && !e.target.closest("#clipContextMenu")) {
+      hideClipContextMenu();
+    }
+  });
+  window.addEventListener("blur", hideClipContextMenu);
+
+  ctxMenu.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-act]");
+    if (!btn || !state.ctxClip) return;
+    const clip = state.ctxClip;
+    const act = btn.dataset.act;
+    hideClipContextMenu();
+
+    try {
+      if (act === "open") {
+        openEditor(clip);
+      } else if (act === "discord10") {
+        toast(`Kompresowanie „${clip.title}” pod Discorda (10 MB)...`);
+        const data = await api("/api/compress", {
+          method: "POST",
+          body: JSON.stringify({
+            clip_id: clip.id,
+            start: 0,
+            end: clip.duration || 10,
+            target_mb: 10,
+            output_format: "mp4",
+            aspect_ratio: "original",
+            crop_x: 0.5,
+            mute_audio: false,
+            track_mix: (clip.audio_tracks || []).map((t) => ({ index: t.index, volume: 1.0, muted: false, denoise: false })),
+            mute_segments: [],
+            copy_to_clipboard: true,
+          }),
+        });
+        state.history = data.history || state.history;
+        renderHistory();
+        $("historyCount").textContent = String(state.history.length);
+        toast(`Gotowe (${data.export.size_mb} MB w ${data.export.elapsed_sec}s) — wklej Ctrl+V na Discordzie!`, "success");
+      } else if (act === "copy_orig") {
+        await api("/api/clipboard/copy", { method: "POST", body: JSON.stringify({ path: clip.path }) });
+        toast("Skopiowano plik do schowka (Ctrl+V)", "success");
+      } else if (act === "rename") {
+        state.renameClipId = clip.id;
+        $("renameClipInput").value = clip.title;
+        openModal("renameClipModal");
+        setTimeout(() => { $("renameClipInput").focus(); $("renameClipInput").select(); }, 40);
+      } else if (act === "favorite") {
+        await api(`/api/clips/${clip.id}/meta`, { method: "PATCH", body: JSON.stringify({ favorite: !clip.favorite }) });
+        await loadLibrary(true);
+      } else if (act === "reveal") {
+        await api("/api/explorer/reveal", { method: "POST", body: JSON.stringify({ path: clip.path }) });
+      } else if (act === "delete") {
+        await api(`/api/clips/${clip.id}`, { method: "DELETE" });
+        await loadLibrary(true);
+        toast(`Przeniesiono do Kosza Windows: ${clip.title}`, "success");
+      }
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  async function confirmRenameClip() {
+    if (!state.renameClipId) return;
+    const val = $("renameClipInput").value.trim();
+    if (!val) return;
+    try {
+      await api(`/api/clips/${state.renameClipId}/meta`, { method: "PATCH", body: JSON.stringify({ custom_title: val }) });
+      closeModal("renameClipModal");
+      state.renameClipId = null;
+      await loadLibrary(true);
+      toast("Zmieniono nazwę klipu", "success");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }
+  $("btnRenameClipConfirm").addEventListener("click", confirmRenameClip);
+  $("renameClipInput").addEventListener("keydown", (e) => { if (e.key === "Enter") confirmRenameClip(); });
+  $("btnPickFolder").addEventListener("click", async () => {
+    const r = await api("/api/folders/pick", { method: "POST" });
+    if (r.ok) { await loadStatus(); await loadLibrary(true); toast(`Dodano folder: ${r.path}`, "success"); }
+  });
+
+  document.querySelectorAll("[data-close-modal]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.closeModal)));
+  document.querySelectorAll(".modal-backdrop").forEach((bg) => bg.addEventListener("click", (e) => { if (e.target === bg) bg.classList.add("hidden"); }));
+
+  window.addEventListener("resize", () => { if (state.view === "editor") redrawAllWaveforms(); });
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    if (state.recordingHotkey) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+    if (state.view !== "editor" || !state.activeClip) return;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    else if (e.key === "i" || e.key === "I") { e.preventDefault(); state.trimStart = Math.min(video.currentTime, state.trimEnd - 0.5); updateTimelineUI(); schedulePlan(); }
+    else if (e.key === "o" || e.key === "O") { e.preventDefault(); state.trimEnd = Math.max(video.currentTime, state.trimStart + 0.5); updateTimelineUI(); schedulePlan(); }
+    else if (e.key === "m" || e.key === "M") { e.preventDefault(); addMuteSegment(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - 0.5); updateTimelineUI(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); video.currentTime = Math.min(getClipDuration(), video.currentTime + 0.5); updateTimelineUI(); }
+    else if (e.key === "Escape") { setView("gallery"); }
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runExport(false); }
+  });
+
+  // Boot
+  connectWS();
+  loadStatus();
+  loadLibrary();
+})();

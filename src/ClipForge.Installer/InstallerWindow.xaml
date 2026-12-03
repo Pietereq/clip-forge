@@ -1,0 +1,93 @@
+<Window x:Class="ClipForge.Installer.InstallerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Clip Forge — Instalator"
+        Icon="pack://application:,,,/Assets/ClipForge.ico"
+        Width="520" Height="470"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#0e1015"
+        Foreground="#f1f5f9">
+
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,18">
+            <Border Width="48" Height="48" CornerRadius="11" Background="#161b26" BorderBrush="#2a3242" BorderThickness="1" Margin="0,0,14,0">
+                <Image Source="pack://application:,,,/Assets/ClipForge.ico" Width="40" Height="40" />
+            </Border>
+            <StackPanel VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Clip Forge" FontFamily="Segoe UI" FontSize="20" FontWeight="Bold" Foreground="#f1f5f9" />
+                    <Border Background="#1f14b8a6" BorderBrush="#5514b8a6" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,3,0,3" VerticalAlignment="Center">
+                        <TextBlock Text="v2.0.0" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#2dd4bf" />
+                    </Border>
+                </StackPanel>
+                <TextBlock x:Name="SubtitleText"
+                           Text="Menedżer klipów z gier, rejestrator Instant Replay &amp; kompresor Discord 10 MB"
+                           FontFamily="Segoe UI" FontSize="11.5" Foreground="#94a3b8" Margin="0,3,0,0" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Body -->
+        <Border Grid.Row="1" Background="#13161d" BorderBrush="#252b38" BorderThickness="1" CornerRadius="10" Padding="18">
+            <StackPanel>
+                <TextBlock Text="FOLDER INSTALACJI" FontSize="10.5" FontWeight="Bold" Foreground="#64748b" Margin="0,0,0,6" />
+                <Grid Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="PathBox"
+                             Grid.Column="0"
+                             Background="#0e1015"
+                             Foreground="#f1f5f9"
+                             BorderBrush="#252b38"
+                             Padding="8,7"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             VerticalContentAlignment="Center" />
+                    <Button x:Name="BrowseBtn"
+                            Grid.Column="1"
+                            Content="Zmień..."
+                            Margin="8,0,0,0"
+                            Padding="12,6"
+                            Background="#191d26"
+                            Foreground="#f1f5f9"
+                            BorderBrush="#343d50"
+                            Click="BrowseBtn_Click" />
+                </Grid>
+
+                <TextBlock Text="OPCJE INSTALACJI" FontSize="10.5" FontWeight="Bold" Foreground="#64748b" Margin="0,0,0,8" />
+
+                <CheckBox x:Name="ChkDesktop" Content="Utwórz skrót na Pulpicie (z ikoną Clip Forge)" IsChecked="True" Foreground="#cbd5e1" Margin="0,0,0,8" FontSize="12.5" />
+                <CheckBox x:Name="ChkStartMenu" Content="Dodaj skrót do Menu Start" IsChecked="True" Foreground="#cbd5e1" Margin="0,0,0,8" FontSize="12.5" />
+                <CheckBox x:Name="ChkAutostart" Content="Uruchamiaj automatycznie ze startem Windows (w zasobniku)" IsChecked="False" Foreground="#cbd5e1" Margin="0,0,0,8" FontSize="12.5" />
+                <CheckBox x:Name="ChkLaunch" Content="Uruchom Clip Forge po zakończeniu instalacji" IsChecked="True" Foreground="#cbd5e1" FontSize="12.5" />
+
+                <!-- Progress Area -->
+                <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,18,0,0">
+                    <DockPanel Margin="0,0,0,6">
+                        <TextBlock x:Name="StatusText" Text="Rozpakowywanie plików..." FontSize="12" Foreground="#cbd5e1" />
+                        <TextBlock x:Name="PctText" Text="0%" FontFamily="Consolas" FontSize="12" Foreground="#2dd4bf" HorizontalAlignment="Right" />
+                    </DockPanel>
+                    <ProgressBar x:Name="InstallProgress" Height="7" Minimum="0" Maximum="100" Value="0" Background="#1e2430" Foreground="#14b8a6" BorderThickness="0" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Footer -->
+        <DockPanel Grid.Row="2" Margin="0,16,0,0">
+            <TextBlock Text="github.com/Pietereq/clip-forge" FontFamily="Consolas" FontSize="11" Foreground="#64748b" VerticalAlignment="Center" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CancelBtn" Content="Anuluj" Padding="14,8" Background="#191d26" Foreground="#cbd5e1" BorderBrush="#252b38" Margin="0,0,8,0" Click="CancelBtn_Click" />
+                <Button x:Name="InstallBtn" Content="Zainstaluj Clip Forge" Padding="18,8" Background="#14b8a6" Foreground="#090b10" FontWeight="Bold" BorderThickness="0" Click="InstallBtn_Click" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>
