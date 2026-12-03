@@ -112,49 +112,163 @@ public sealed class GameCatalog
         return libs;
     }
 
+    private static bool IsHashDirName(string name)
+    {
+        if (name.Length < 16) return false;
+        foreach (char c in name)
+            if (!Uri.IsHexDigit(c)) return false;
+        return true;
+    }
+
+    private static bool IsValidImageExt(string ext) =>
+        ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".png", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Priority-based local Steam librarycache scanner (supports modern SHA-1 hash subfolders,
+    /// ignores *blur* files, and falls back to portrait/icon files).
+    /// </summary>
     private static (string? portrait, string? header, string? hero) FindCovers(string libcache, string appid)
     {
         if (!Directory.Exists(libcache)) return (null, null, null);
-        string? portrait = null, header = null, hero = null;
 
         string nested = Path.Combine(libcache, appid);
+        string? header = null;
+        string? portrait = null;
+        string? hero = null;
+
+        // Step 2: Check direct header candidates first in exact priority order
+        string[] directHeaderCandidates =
+        {
+            Path.Combine(nested, "header.jpg"),
+            Path.Combine(nested, "library_header.jpg"),
+            Path.Combine(nested, "header_polish.jpg"),
+            Path.Combine(nested, "library_header_polish.jpg"),
+            Path.Combine(nested, "header_english.jpg"),
+            Path.Combine(nested, "library_header_english.jpg"),
+            Path.Combine(libcache, $"{appid}_header.jpg"),
+        };
+        foreach (var cand in directHeaderCandidates)
+        {
+            if (File.Exists(cand)) { header = cand; break; }
+        }
+
+        // Step 3: Scan <SteamPath>\appcache\librarycache\<appid>\* (all hash subfolders + loose files), ignoring *blur*
+        int bestHeaderPrio = int.MaxValue;
+        string? bestHeaderFile = null;
+
         if (Directory.Exists(nested))
         {
-            foreach (var n in new[] { "library_600x900.jpg", "library_capsule.jpg", "library_600x900.png" })
-                if (File.Exists(Path.Combine(nested, n))) { portrait = Path.Combine(nested, n); break; }
-            foreach (var n in new[] { "header.jpg", "header.png" })
-                if (File.Exists(Path.Combine(nested, n))) { header = Path.Combine(nested, n); break; }
-            foreach (var n in new[] { "library_hero.jpg", "library_hero.png" })
-                if (File.Exists(Path.Combine(nested, n))) { hero = Path.Combine(nested, n); break; }
-
-            if (portrait == null || header == null || hero == null)
+            try
             {
-                try
+                var allFiles = Directory.EnumerateFiles(nested, "*.*", SearchOption.AllDirectories);
+                foreach (var fp in allFiles)
                 {
-                    foreach (var sub in Directory.EnumerateDirectories(nested))
+                    string fileName = Path.GetFileName(fp);
+                    string lowName = fileName.ToLowerInvariant();
+                    string ext = Path.GetExtension(lowName);
+
+                    if (!IsValidImageExt(ext)) continue;
+                    if (lowName.Contains("blur")) continue;
+
+                    string parentDir = Path.GetDirectoryName(fp) ?? "";
+                    bool inSubdir = !string.Equals(Path.GetFullPath(parentDir), Path.GetFullPath(nested), StringComparison.OrdinalIgnoreCase);
+                    bool inHashSubdir = inSubdir && IsHashDirName(Path.GetFileName(parentDir));
+
+                    // Also track dedicated portrait & hero assets for rich UI views
+                    if (portrait == null && (lowName.Contains("600x900") || lowName.Contains("capsule")) && !lowName.Contains("header"))
+                        portrait = fp;
+                    if (hero == null && lowName.Contains("hero"))
+                        hero = fp;
+
+                    if (header == null)
                     {
-                        if (portrait == null)
-                            foreach (var n in new[] { "library_600x900.jpg", "library_capsule.jpg" })
-                                if (File.Exists(Path.Combine(sub, n))) { portrait = Path.Combine(sub, n); break; }
-                        if (header == null && File.Exists(Path.Combine(sub, "header.jpg")))
-                            header = Path.Combine(sub, "header.jpg");
-                        if (hero == null && File.Exists(Path.Combine(sub, "library_hero.jpg")))
-                            hero = Path.Combine(sub, "library_hero.jpg");
+                        int prio = int.MaxValue;
+
+                        // Prio 1: <hash>\library_header.jpg or <hash>\header.jpg
+                        if (inHashSubdir && (lowName == "library_header.jpg" || lowName == "header.jpg"))
+                            prio = 1;
+                        // Prio 2: <hash>\*header_polish.jpg / *header_english.jpg or loose *header*.jpg/.png
+                        else if ((inHashSubdir && (lowName.EndsWith("header_polish.jpg") || lowName.EndsWith("header_english.jpg")))
+                              || (!inSubdir && lowName.Contains("header")))
+                            prio = 2;
+                        // Prio 3: any *header*.jpg/.png inside a hash subfolder
+                        else if (inHashSubdir && lowName.Contains("header"))
+                            prio = 3;
+                        // Prio 4: *hero*.jpg (e.g. library_hero.jpg)
+                        else if (lowName.Contains("hero"))
+                            prio = 4;
+                        // Prio 5: *capsule*.jpg or *600x900*.jpg
+                        else if (lowName.Contains("capsule") || lowName.Contains("600x900"))
+                            prio = 5;
+                        // Prio 6: any other .jpg inside hash subfolder (without blur)
+                        else if (inHashSubdir && (ext == ".jpg" || ext == ".jpeg"))
+                            prio = 6;
+                        // Prio 7: any other .jpg/.png (without blur)
+                        else if (ext == ".jpg" || ext == ".jpeg" || ext == ".png")
+                            prio = 7;
+
+                        if (prio < bestHeaderPrio)
+                        {
+                            bestHeaderPrio = prio;
+                            bestHeaderFile = fp;
+                        }
                     }
                 }
-                catch { }
+            }
+            catch { }
+        }
+
+        if (header == null && bestHeaderFile != null)
+            header = bestHeaderFile;
+
+        // Legacy flat hero/portrait checks
+        if (hero == null)
+        {
+            string flatHero = Path.Combine(libcache, $"{appid}_library_hero.jpg");
+            if (File.Exists(flatHero)) hero = flatHero;
+        }
+        if (portrait == null)
+        {
+            foreach (var p in new[]
+            {
+                Path.Combine(nested, "library_600x900.jpg"),
+                Path.Combine(libcache, $"{appid}_library_600x900.jpg"),
+                Path.Combine(libcache, $"{appid}_library_capsule.jpg"),
+            })
+            {
+                if (File.Exists(p)) { portrait = p; break; }
             }
         }
 
-        if (portrait == null)
-            foreach (var suf in new[] { "_library_600x900.jpg", "_library_capsule.jpg" })
-                if (File.Exists(Path.Combine(libcache, appid + suf))) { portrait = Path.Combine(libcache, appid + suf); break; }
-        if (header == null && File.Exists(Path.Combine(libcache, appid + "_header.jpg")))
-            header = Path.Combine(libcache, appid + "_header.jpg");
-        if (hero == null && File.Exists(Path.Combine(libcache, appid + "_library_hero.jpg")))
-            hero = Path.Combine(libcache, appid + "_library_hero.jpg");
+        // Step 4: Local fallback (<appid>\library_600x900.jpg, <appid>_library_600x900.jpg, <appid>_icon.jpg, <appid>\icon.jpg)
+        if (header == null)
+        {
+            foreach (var fb in new[]
+            {
+                Path.Combine(nested, "library_600x900.jpg"),
+                Path.Combine(libcache, $"{appid}_library_600x900.jpg"),
+                Path.Combine(libcache, $"{appid}_icon.jpg"),
+                Path.Combine(nested, "icon.jpg"),
+            })
+            {
+                if (File.Exists(fb)) { header = fb; break; }
+            }
+        }
 
-        return (portrait, header, hero);
+        // Check if we already cached an HTTP fallback cover offline earlier
+        if (header == null)
+        {
+            string cachedHttp = Path.Combine(AppPaths.CoversDir, $"{appid}_header.jpg");
+            if (File.Exists(cachedHttp) && new FileInfo(cachedHttp).Length > 512)
+                header = cachedHttp;
+        }
+
+        // Ensure portrait falls back to header if no dedicated vertical capsule exists
+        portrait ??= header;
+
+        return (portrait, header, hero ?? header);
     }
 
     private void Register(CatalogGame g)
@@ -313,6 +427,40 @@ public sealed class GameCatalog
                 }
             }
             if (best != null) return best;
+        }
+        return null;
+    }
+
+    public static async Task<string?> TryFetchSteamCoverHttpAsync(string appid)
+    {
+        if (string.IsNullOrWhiteSpace(appid) || !appid.All(char.IsDigit)) return null;
+        string cached = Path.Combine(AppPaths.CoversDir, $"{appid}_header.jpg");
+        if (File.Exists(cached) && new FileInfo(cached).Length > 512) return cached;
+
+        string[] urls =
+        {
+            $"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg",
+            $"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
+        };
+
+        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.1");
+
+        foreach (var url in urls)
+        {
+            try
+            {
+                using var resp = await http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode) continue;
+                byte[] data = await resp.Content.ReadAsByteArrayAsync();
+                if (data.Length > 512)
+                {
+                    Directory.CreateDirectory(AppPaths.CoversDir);
+                    await File.WriteAllBytesAsync(cached, data);
+                    return cached;
+                }
+            }
+            catch { }
         }
         return null;
     }

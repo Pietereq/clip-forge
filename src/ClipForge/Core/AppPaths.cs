@@ -11,6 +11,7 @@ public static class AppPaths
     public static string StripsDir { get; }
     public static string TracksDir { get; }
     public static string PeaksDir { get; }
+    public static string CoversDir { get; }
     public static string BufferDir { get; }
     public static string RecordingsDir { get; }
     public static string ExportsDir { get; }
@@ -38,6 +39,7 @@ public static class AppPaths
         StripsDir = Path.Combine(CacheDir, "strips");
         TracksDir = Path.Combine(CacheDir, "tracks");
         PeaksDir = Path.Combine(CacheDir, "peaks");
+        CoversDir = Path.Combine(CacheDir, "covers");
         BufferDir = Path.Combine(CacheDir, "replay_buffer");
         RecordingsDir = Path.Combine(DataDir, "recordings");
         ExportsDir = Path.Combine(DataDir, "exports");
@@ -46,7 +48,7 @@ public static class AppPaths
         MetaCacheFile = Path.Combine(CacheDir, "media_cache.json");
         DbFile = Path.Combine(DataDir, "clipforge.db");
 
-        foreach (var d in new[] { DataDir, CacheDir, ThumbsDir, StripsDir, TracksDir, PeaksDir, BufferDir, RecordingsDir, ExportsDir })
+        foreach (var d in new[] { DataDir, CacheDir, ThumbsDir, StripsDir, TracksDir, PeaksDir, CoversDir, BufferDir, RecordingsDir, ExportsDir })
             Directory.CreateDirectory(d);
 
         string localFf = Path.Combine(RootDir, "bin", "ffmpeg.exe");

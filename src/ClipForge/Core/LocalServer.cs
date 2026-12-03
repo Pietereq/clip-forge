@@ -417,7 +417,7 @@ public sealed class LocalServer : IDisposable
                 return;
             }
 
-            // Covers
+            // Covers (local Steam librarycache priority scanner + optional HTTP fallback cached on disk)
             if (method == "GET" && path.StartsWith("/api/covers/"))
             {
                 var segs = path[12..].Split('/');
@@ -429,11 +429,25 @@ public sealed class LocalServer : IDisposable
                         "hero" => g?.CoverHeroPath,
                         "header" => g?.CoverHeaderPath,
                         _ => g?.CoverPortraitPath
-                    } ?? g?.CoverPortraitPath ?? g?.CoverHeaderPath ?? g?.CoverHeroPath;
+                    } ?? g?.CoverHeaderPath ?? g?.CoverPortraitPath ?? g?.CoverHeroPath;
+
+                    // Step 5: Optional HTTP fallback when missing locally (cached to data/cache/covers/)
+                    if ((fp == null || !File.Exists(fp)) && g?.steam_appid != null && g.steam_appid.All(char.IsDigit))
+                    {
+                        fp = await GameCatalog.TryFetchSteamCoverHttpAsync(g.steam_appid);
+                        if (fp != null)
+                        {
+                            g.CoverHeaderPath ??= fp;
+                            g.CoverPortraitPath ??= fp;
+                            g.CoverHeroPath ??= fp;
+                        }
+                    }
+
                     if (fp != null && File.Exists(fp))
                     {
+                        string ctype = fp.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
                         res.Headers["Cache-Control"] = "public, max-age=86400";
-                        await SendFile(res, fp, "image/jpeg");
+                        await SendFile(res, fp, ctype);
                         return;
                     }
                 }

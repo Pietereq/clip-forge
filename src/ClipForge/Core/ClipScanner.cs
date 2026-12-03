@@ -225,14 +225,15 @@ public sealed class ClipScanner : IDisposable
 
             if (!newGames.TryGetValue(gid, out var g))
             {
+                bool isSteamNumeric = !string.IsNullOrEmpty(cg?.AppId) && cg.AppId.All(char.IsDigit);
                 g = new GameGroup
                 {
                     id = gid,
                     name = gameName,
                     steam_appid = cg?.AppId,
-                    has_portrait = cg?.CoverPortrait != null,
-                    has_header = cg?.CoverHeader != null,
-                    has_hero = cg?.CoverHero != null,
+                    has_portrait = cg?.CoverPortrait != null || isSteamNumeric,
+                    has_header = cg?.CoverHeader != null || isSteamNumeric,
+                    has_hero = cg?.CoverHero != null || isSteamNumeric,
                     CoverPortraitPath = cg?.CoverPortrait,
                     CoverHeaderPath = cg?.CoverHeader,
                     CoverHeroPath = cg?.CoverHero
