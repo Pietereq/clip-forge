@@ -1,11 +1,22 @@
 using System.Collections.Specialized;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 
 namespace ClipForge.Core;
+
+public sealed class ForegroundAppInfo
+{
+    public IntPtr Hwnd { get; init; }
+    public uint Pid { get; init; }
+    public string ProcessName { get; init; } = "";
+    public string WindowTitle { get; init; } = "";
+    public bool IsFullscreen { get; init; }
+}
 
 public static class Win32Helpers
 {
@@ -15,6 +26,14 @@ public static class Win32Helpers
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEOPSTRUCT
@@ -163,6 +182,207 @@ public static class Win32Helpers
         return ms.ToArray();
     }
 
+    private static byte[]? _markerWavBytes;
+    private static byte[]? _errorWavBytes;
+
+    public static void PlayMarkerPingSound()
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                _markerWavBytes ??= BuildSimpleToneWav(1046.5, 0.14, 0.22);
+                using var ms = new MemoryStream(_markerWavBytes);
+                using var player = new SoundPlayer(ms);
+                player.PlaySync();
+            }
+            catch { }
+        });
+    }
+
+    public static void PlayErrorAlertSound()
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                _errorWavBytes ??= BuildSimpleToneWav(240.0, 0.28, 0.26);
+                using var ms = new MemoryStream(_errorWavBytes);
+                using var player = new SoundPlayer(ms);
+                player.PlaySync();
+            }
+            catch { }
+        });
+    }
+
+    private static byte[] BuildSimpleToneWav(double freqHz, double durationSec, double gain)
+    {
+        const int sr = 44100;
+        int totalSamples = (int)(sr * durationSec);
+        short[] pcm = new short[totalSamples];
+        for (int i = 0; i < totalSamples; i++)
+        {
+            double t = i / (double)sr;
+            double env = Math.Min(1.0, t / 0.006) * Math.Exp(-t * 14.0);
+            double sig = Math.Sin(2.0 * Math.PI * freqHz * t) * env * gain;
+            pcm[i] = (short)Math.Clamp(sig * 32767.0, -32767, 32767);
+        }
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        int byteLen = totalSamples * 2;
+        bw.Write("RIFF"u8); bw.Write(36 + byteLen); bw.Write("WAVE"u8);
+        bw.Write("fmt "u8); bw.Write(16); bw.Write((short)1); bw.Write((short)1);
+        bw.Write(sr); bw.Write(sr * 2); bw.Write((short)2); bw.Write((short)16);
+        bw.Write("data"u8); bw.Write(byteLen);
+        foreach (short s in pcm) bw.Write(s);
+        return ms.ToArray();
+    }
+
+    public static bool CopyImageToClipboard(string imagePath)
+    {
+        string full = Path.GetFullPath(imagePath);
+        if (!File.Exists(full)) return false;
+
+        bool ok = false;
+        var t = new Thread(() =>
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    using var tmp = Image.FromFile(full);
+                    using var bmp = new Bitmap(tmp);
+                    System.Windows.Forms.Clipboard.SetImage(bmp);
+                    ok = true;
+                    return;
+                }
+                catch { Thread.Sleep(45); }
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join(2000);
+        return ok;
+    }
+
+    public static ForegroundAppInfo? GetForegroundAppInfo()
+    {
+        try
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return null;
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0) return null;
+
+            var sb = new StringBuilder(512);
+            GetWindowTextW(hwnd, sb, sb.Capacity);
+            string title = sb.ToString().Trim();
+
+            string procName = "";
+            try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+
+            bool isFullscreen = false;
+            if (GetWindowRect(hwnd, out var rect))
+            {
+                var scr = System.Windows.Forms.Screen.FromHandle(hwnd);
+                int w = rect.Right - rect.Left;
+                int h = rect.Bottom - rect.Top;
+                isFullscreen = w >= scr.Bounds.Width - 4 && h >= scr.Bounds.Height - 4;
+            }
+
+            return new ForegroundAppInfo
+            {
+                Hwnd = hwnd,
+                Pid = pid,
+                ProcessName = procName,
+                WindowTitle = title,
+                IsFullscreen = isFullscreen
+            };
+        }
+        catch { return null; }
+    }
+
+    private static readonly string[] DrmTitleKeywords =
+    {
+        "netflix", "disney+", "prime video", "amazon prime", "hbo max", "max —",
+        "apple tv", "crunchyroll", "skyshowtime", "canal+", "player.pl", "viaplay",
+        "inprivate", "incognito", "tryb incognito", "okno prywatne", "private browsing",
+        "1password", "bitwarden", "keepass", "dashlane", "lastpass",
+        "mbank", "ipko", "ing bank", "santander", "pekao24", "millennium", "revolut"
+    };
+
+    private static readonly HashSet<string> DrmProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Netflix", "PrimeVideo", "1Password", "Bitwarden", "KeePass", "KeePassXC", "AppleTV"
+    };
+
+    private static readonly HashSet<string> NonGameProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "ShellExperienceHost", "SearchHost", "StartMenuExperienceHost", "ApplicationFrameHost",
+        "LockApp", "TextInputHost", "dwm", "taskmgr", "ClipForge", "chrome", "msedge", "firefox", "opera",
+        "brave", "vivaldi", "Discord", "DiscordCanary", "DiscordPTB", "Spotify", "Code", "devenv",
+        "WindowsTerminal", "cmd", "powershell", "pwsh", "notepad", "obs64", "steam", "steamwebhelper",
+        "EpicGamesLauncher", "RiotClientUx", "Battle.net"
+    };
+
+    public static bool IsDrmOrPrivateWindow(ForegroundAppInfo? info, out string reason)
+    {
+        reason = "";
+        if (info == null) return false;
+        if (DrmProcessNames.Contains(info.ProcessName))
+        {
+            reason = info.ProcessName;
+            return true;
+        }
+        string lowTitle = info.WindowTitle.ToLowerInvariant();
+        foreach (var kw in DrmTitleKeywords)
+        {
+            if (lowTitle.Contains(kw))
+            {
+                reason = kw.ToUpperInvariant();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static string? DetectActiveGameName(ForegroundAppInfo? info, GameCatalog? catalog, out bool isDetectedGame)
+    {
+        isDetectedGame = false;
+        if (info == null || string.IsNullOrWhiteSpace(info.ProcessName)) return null;
+        if (NonGameProcesses.Contains(info.ProcessName)) return null;
+
+        // 1. Direct match against Steam/Epic/Riot catalog (window title or process name)
+        if (catalog != null)
+        {
+            if (!string.IsNullOrWhiteSpace(info.WindowTitle))
+            {
+                var cg = catalog.MatchGame(info.WindowTitle);
+                if (cg != null) { isDetectedGame = true; return cg.Name; }
+            }
+            var cgProc = catalog.MatchGame(info.ProcessName);
+            if (cgProc != null) { isDetectedGame = true; return cgProc.Name; }
+        }
+
+        // 2. Known non-Steam games
+        string pLow = info.ProcessName.ToLowerInvariant();
+        if (pLow.Contains("valorant")) { isDetectedGame = true; return "VALORANT"; }
+        if (pLow.Contains("roblox")) { isDetectedGame = true; return "Roblox"; }
+        if (pLow.Contains("league of legends") || pLow == "leagueclientux") { isDetectedGame = true; return "League of Legends"; }
+        if (pLow.Contains("fortnite")) { isDetectedGame = true; return "Fortnite"; }
+        if (pLow.Contains("javaw") && info.WindowTitle.Contains("Minecraft", StringComparison.OrdinalIgnoreCase))
+        { isDetectedGame = true; return "Minecraft"; }
+
+        // 3. Fullscreen non-system / non-browser process is almost certainly a game!
+        if (info.IsFullscreen && !string.IsNullOrWhiteSpace(info.WindowTitle) && info.WindowTitle.Length <= 80)
+        {
+            isDetectedGame = true;
+            return info.WindowTitle;
+        }
+
+        return null;
+    }
+
     public static bool CopyFileToClipboard(string filePath)
     {
         string full = Path.GetFullPath(filePath);
@@ -260,26 +480,45 @@ public sealed class GlobalHotkeyManager : IDisposable
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandleW(string? lpModuleName);
 
-    private readonly Action _onTrigger;
+    private sealed class HotkeyBinding
+    {
+        public bool ReqCtrl, ReqAlt, ReqShift;
+        public uint TargetVk;
+        public string? TargetMouse;
+        public Action Handler = null!;
+        public long LastTicks;
+    }
+
+    private readonly Action? _defaultTrigger;
+    private List<HotkeyBinding> _bindings = new();
     private Thread? _thread;
     private uint _tid;
     private volatile bool _stop;
-    private long _lastTriggerTicks;
-
-    private bool _reqCtrl, _reqAlt, _reqShift;
-    private uint _targetVk;
-    private string? _targetMouse; // "MOUSE4" | "MOUSE5" | "MIDDLE" | null
 
     private HookProc? _kbProcRef;
     private HookProc? _msProcRef;
 
-    public GlobalHotkeyManager(Action onTrigger) => _onTrigger = onTrigger;
+    public GlobalHotkeyManager(Action? onTrigger = null) => _defaultTrigger = onTrigger;
 
     public void Start(string spec)
     {
+        if (_defaultTrigger == null) return;
+        StartBindings(new[] { (spec, _defaultTrigger) });
+    }
+
+    public void StartBindings(IEnumerable<(string Spec, Action Handler)> specs)
+    {
         Stop();
-        ParseSpec(spec);
-        if (_targetVk == 0 && _targetMouse == null) return;
+        var list = new List<HotkeyBinding>();
+        foreach (var (spec, handler) in specs)
+        {
+            if (string.IsNullOrWhiteSpace(spec)) continue;
+            var b = ParseBinding(spec, handler);
+            if (b != null) list.Add(b);
+        }
+        _bindings = list;
+        if (_bindings.Count == 0) return;
+
         _stop = false;
         _thread = new Thread(RunLoop) { IsBackground = true };
         _thread.Start();
@@ -303,12 +542,12 @@ public sealed class GlobalHotkeyManager : IDisposable
 
         try
         {
-            if (_targetMouse != null)
+            if (_bindings.Any(b => b.TargetMouse != null))
             {
                 _msProcRef = MouseHookCallback;
                 msHook = SetWindowsHookExW(WH_MOUSE_LL, _msProcRef, hMod, 0);
             }
-            else if (_targetVk != 0)
+            if (_bindings.Any(b => b.TargetVk != 0))
             {
                 _kbProcRef = KeyboardHookCallback;
                 kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, _kbProcRef, hMod, 0);
@@ -323,20 +562,20 @@ public sealed class GlobalHotkeyManager : IDisposable
         }
     }
 
-    private bool ModifiersMatch()
+    private static bool ModifiersMatch(HotkeyBinding b)
     {
         bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
         bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-        return ctrl == _reqCtrl && alt == _reqAlt && shift == _reqShift;
+        return ctrl == b.ReqCtrl && alt == b.ReqAlt && shift == b.ReqShift;
     }
 
-    private void FireDebounced()
+    private static void FireDebounced(HotkeyBinding b)
     {
         long now = Environment.TickCount64;
-        if (now - _lastTriggerTicks < 900) return;
-        _lastTriggerTicks = now;
-        Task.Run(() => { try { _onTrigger(); } catch { } });
+        if (now - b.LastTicks < 800) return;
+        b.LastTicks = now;
+        Task.Run(() => { try { b.Handler(); } catch { } });
     }
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -344,8 +583,11 @@ public sealed class GlobalHotkeyManager : IDisposable
         if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
         {
             var info = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-            if (info.vkCode == _targetVk && ModifiersMatch())
-                FireDebounced();
+            foreach (var b in _bindings)
+            {
+                if (b.TargetVk != 0 && info.vkCode == b.TargetVk && ModifiersMatch(b))
+                    FireDebounced(b);
+            }
         }
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
@@ -354,30 +596,31 @@ public sealed class GlobalHotkeyManager : IDisposable
     {
         if (nCode >= 0)
         {
-            if (wParam == (IntPtr)WM_MBUTTONDOWN && _targetMouse == "MIDDLE" && ModifiersMatch())
-            {
-                FireDebounced();
-            }
+            string? mbtn = null;
+            if (wParam == (IntPtr)WM_MBUTTONDOWN) mbtn = "MIDDLE";
             else if (wParam == (IntPtr)WM_XBUTTONDOWN)
             {
                 var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
                 uint xbtn = (info.mouseData >> 16) & 0xFFFF;
-                if ((xbtn == 1 && _targetMouse == "MOUSE4") || (xbtn == 2 && _targetMouse == "MOUSE5"))
+                if (xbtn == 1) mbtn = "MOUSE4";
+                else if (xbtn == 2) mbtn = "MOUSE5";
+            }
+
+            if (mbtn != null)
+            {
+                foreach (var b in _bindings)
                 {
-                    if (ModifiersMatch()) FireDebounced();
+                    if (b.TargetMouse == mbtn && ModifiersMatch(b))
+                        FireDebounced(b);
                 }
             }
         }
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
-    private void ParseSpec(string spec)
+    private static HotkeyBinding? ParseBinding(string spec, Action handler)
     {
-        _reqCtrl = false; _reqAlt = false; _reqShift = false;
-        _targetVk = 0; _targetMouse = null;
-
-        if (string.IsNullOrWhiteSpace(spec)) { _reqAlt = true; _targetVk = 0x79; return; }
-
+        var b = new HotkeyBinding { Handler = handler };
         var namedVks = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase)
         {
             ["INSERT"] = 0x2D, ["INS"] = 0x2D, ["DELETE"] = 0x2E, ["DEL"] = 0x2E,
@@ -396,19 +639,20 @@ public sealed class GlobalHotkeyManager : IDisposable
         foreach (var raw in spec.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             string p = raw.ToUpperInvariant();
-            if (p is "CTRL" or "CONTROL") _reqCtrl = true;
-            else if (p == "ALT") _reqAlt = true;
-            else if (p == "SHIFT") _reqShift = true;
-            else if (p is "MOUSE4" or "XBUTTON1") _targetMouse = "MOUSE4";
-            else if (p is "MOUSE5" or "XBUTTON2") _targetMouse = "MOUSE5";
-            else if (p is "MIDDLE" or "MOUSE3" or "MIDDLECLICK") _targetMouse = "MIDDLE";
+            if (p is "CTRL" or "CONTROL") b.ReqCtrl = true;
+            else if (p == "ALT") b.ReqAlt = true;
+            else if (p == "SHIFT") b.ReqShift = true;
+            else if (p is "MOUSE4" or "XBUTTON1") b.TargetMouse = "MOUSE4";
+            else if (p is "MOUSE5" or "XBUTTON2") b.TargetMouse = "MOUSE5";
+            else if (p is "MIDDLE" or "MOUSE3" or "MIDDLECLICK") b.TargetMouse = "MIDDLE";
             else if (p.StartsWith('F') && int.TryParse(p[1..], out int fn) && fn is >= 1 and <= 24)
-                _targetVk = (uint)(0x6F + fn);
+                b.TargetVk = (uint)(0x6F + fn);
             else if (namedVks.TryGetValue(p, out uint nvk))
-                _targetVk = nvk;
+                b.TargetVk = nvk;
             else if (p.Length == 1 && char.IsLetterOrDigit(p[0]))
-                _targetVk = p[0];
+                b.TargetVk = p[0];
         }
+        return (b.TargetVk != 0 || b.TargetMouse != null) ? b : null;
     }
 
     public void Dispose() => Stop();

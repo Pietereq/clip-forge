@@ -29,6 +29,7 @@ public sealed class ClipInfo
     public bool has_audio { get; set; }
     public List<AudioTrackInfo> audio_tracks { get; set; } = new();
     public int bitrate_kbps { get; set; }
+    public List<double> markers { get; set; } = new();
 }
 
 public sealed class GameGroup
@@ -162,7 +163,8 @@ public sealed class ClipScanner : IDisposable
 
         found.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
 
-        var topFiles = found.Take(600).ToList();
+        // Unlimited practical cap (supports multi-year libraries smoothly via cached ffprobe metadata)
+        var topFiles = found.Take(10000).ToList();
         var probed = new System.Collections.Concurrent.ConcurrentDictionary<string, VideoMeta>();
         Parallel.ForEach(topFiles, new ParallelOptions { MaxDegreeOfParallelism = 8 }, fi =>
         {
@@ -219,7 +221,8 @@ public sealed class ClipScanner : IDisposable
                 vcodec = meta.vcodec,
                 has_audio = meta.has_audio,
                 audio_tracks = meta.audio_tracks,
-                bitrate_kbps = meta.bitrate_kbps
+                bitrate_kbps = meta.bitrate_kbps,
+                markers = um?.markers ?? new List<double>()
             };
             newClips[cid] = clip;
 
@@ -446,6 +449,36 @@ public sealed class ClipScanner : IDisposable
 
     public ClipInfo? GetClip(string id) { lock (_lock) return _clips.TryGetValue(id, out var c) ? c : null; }
     public GameGroup? GetGame(string id) { lock (_lock) return _games.TryGetValue(id, out var g) ? g : null; }
+
+    public int EnforceStorageQuota(int quotaGb, string recordingsDir)
+    {
+        if (quotaGb <= 0 || !Directory.Exists(recordingsDir)) return 0;
+        long maxBytes = quotaGb * 1024L * 1024L * 1024L;
+        var dbMeta = _db.GetAllClipMeta();
+
+        var files = Directory.EnumerateFiles(recordingsDir)
+            .Where(f => AppPaths.VideoExtensions.Contains(Path.GetExtension(f)))
+            .Select(f => { try { return new FileInfo(f); } catch { return null; } })
+            .Where(fi => fi != null)
+            .Cast<FileInfo>()
+            .OrderBy(fi => fi.LastWriteTimeUtc) // oldest first
+            .ToList();
+
+        long total = files.Sum(f => f.Length);
+        int removed = 0;
+        foreach (var fi in files)
+        {
+            if (total <= maxBytes) break;
+            string cid = MediaEngine.ClipIdForPath(fi.FullName);
+            if (dbMeta.TryGetValue(cid, out var um) && um.favorite) continue; // never auto-delete favorites!
+            if (Win32Helpers.MoveToRecycleBin(fi.FullName))
+            {
+                total -= fi.Length;
+                removed++;
+            }
+        }
+        return removed;
+    }
 
     public object Snapshot()
     {

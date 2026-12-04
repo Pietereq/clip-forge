@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace ClipForge.Core;
@@ -18,6 +19,7 @@ public sealed class ClipUserMeta
     public bool favorite { get; set; }
     public string? folder_id { get; set; }
     public string game_override { get; set; } = "";
+    public List<double> markers { get; set; } = new();
 }
 
 public sealed class ExportHistoryEntry
@@ -79,6 +81,7 @@ public sealed class LibraryDb
                     favorite INTEGER DEFAULT 0,
                     folder_id TEXT DEFAULT NULL,
                     game_override TEXT DEFAULT '',
+                    markers_json TEXT DEFAULT '[]',
                     updated_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS export_history (
@@ -102,6 +105,15 @@ public sealed class LibraryDb
                 );
                 """;
             cmd.ExecuteNonQuery();
+
+            // Safe migration for existing databases
+            try
+            {
+                using var mig = conn.CreateCommand();
+                mig.CommandText = "ALTER TABLE clip_meta ADD COLUMN markers_json TEXT DEFAULT '[]'";
+                mig.ExecuteNonQuery();
+            }
+            catch { }
         }
     }
 
@@ -181,10 +193,15 @@ public sealed class LibraryDb
             var dict = new Dictionary<string, ClipUserMeta>(StringComparer.OrdinalIgnoreCase);
             using var conn = Open();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT clip_id, custom_title, description, favorite, folder_id, game_override FROM clip_meta";
+            cmd.CommandText = "SELECT clip_id, custom_title, description, favorite, folder_id, game_override, markers_json FROM clip_meta";
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
+                var markers = new List<double>();
+                if (!r.IsDBNull(6))
+                {
+                    try { markers = JsonSerializer.Deserialize<List<double>>(r.GetString(6)) ?? new(); } catch { }
+                }
                 dict[r.GetString(0)] = new ClipUserMeta
                 {
                     custom_title = r.IsDBNull(1) ? "" : r.GetString(1),
@@ -192,6 +209,7 @@ public sealed class LibraryDb
                     favorite = !r.IsDBNull(3) && r.GetInt32(3) != 0,
                     folder_id = r.IsDBNull(4) ? null : r.GetString(4),
                     game_override = r.IsDBNull(5) ? "" : r.GetString(5),
+                    markers = markers
                 };
             }
             return dict;
@@ -205,7 +223,8 @@ public sealed class LibraryDb
         bool? favorite = null,
         bool updateFolder = false,
         string? folderId = null,
-        string? gameOverride = null)
+        string? gameOverride = null,
+        List<double>? markers = null)
     {
         lock (_lock)
         {
@@ -217,18 +236,20 @@ public sealed class LibraryDb
             if (favorite.HasValue) cur.favorite = favorite.Value;
             if (updateFolder) cur.folder_id = string.IsNullOrWhiteSpace(folderId) ? null : folderId;
             if (gameOverride != null) cur.game_override = gameOverride.Trim();
+            if (markers != null) cur.markers = markers;
 
             using var conn = Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO clip_meta (clip_id, custom_title, description, favorite, folder_id, game_override, updated_at)
-                VALUES ($id, $t, $d, $f, $fid, $g, $u)
+                INSERT INTO clip_meta (clip_id, custom_title, description, favorite, folder_id, game_override, markers_json, updated_at)
+                VALUES ($id, $t, $d, $f, $fid, $g, $mj, $u)
                 ON CONFLICT(clip_id) DO UPDATE SET
                     custom_title = excluded.custom_title,
                     description = excluded.description,
                     favorite = excluded.favorite,
                     folder_id = excluded.folder_id,
                     game_override = excluded.game_override,
+                    markers_json = excluded.markers_json,
                     updated_at = excluded.updated_at
                 """;
             cmd.Parameters.AddWithValue("$id", clipId);
@@ -237,6 +258,7 @@ public sealed class LibraryDb
             cmd.Parameters.AddWithValue("$f", cur.favorite ? 1 : 0);
             cmd.Parameters.AddWithValue("$fid", (object?)cur.folder_id ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$g", cur.game_override);
+            cmd.Parameters.AddWithValue("$mj", JsonSerializer.Serialize(cur.markers ?? new List<double>()));
             cmd.Parameters.AddWithValue("$u", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
             cmd.ExecuteNonQuery();
             return cur;

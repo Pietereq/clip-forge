@@ -8,6 +8,7 @@ namespace ClipForge.Core;
 public sealed class TrackMixItem
 {
     public int index { get; set; }
+    public string title { get; set; } = "";
     public double volume { get; set; } = 1.0;
     public bool muted { get; set; }
     public bool denoise { get; set; }
@@ -18,6 +19,12 @@ public sealed class MuteSegmentItem
     public double start { get; set; }
     public double end { get; set; }
     public int? track { get; set; }
+}
+
+public sealed class KeepSegmentItem
+{
+    public double start { get; set; }
+    public double end { get; set; }
 }
 
 public sealed class CompressionPlan
@@ -32,6 +39,7 @@ public sealed class CompressionPlan
     public int out_height { get; set; }
     public int out_fps { get; set; }
     public string output_format { get; set; } = "mp4";
+    public string video_codec { get; set; } = "h264";
     public string aspect_ratio { get; set; } = "original";
     public string encoder { get; set; } = "h264_nvenc";
     public string quality_label { get; set; } = "Ultra ostra";
@@ -84,12 +92,29 @@ public static class CompressorEngine
         }
     }
 
+    public static string ResolveEncoder(string outputFormat, string videoCodec, bool preferNvenc)
+    {
+        if (outputFormat == "gif") return "gif_palette";
+        if (outputFormat == "webm") return "libvpx-vp9";
+
+        string vc = (videoCodec ?? "h264").ToLowerInvariant();
+        if (preferNvenc)
+        {
+            if (vc == "av1" && MediaEngine.IsEncoderAvailable("av1_nvenc")) return "av1_nvenc";
+            if (vc == "hevc" && MediaEngine.IsEncoderAvailable("hevc_nvenc")) return "hevc_nvenc";
+            if (MediaEngine.IsNvencAvailable()) return "h264_nvenc";
+        }
+        return vc == "hevc" ? "libx265" : "libx264";
+    }
+
     public static CompressionPlan ComputePlan(
         double duration, int srcWidth, int srcHeight, double srcFps, bool hasAudio,
         double targetMb = 10.0, string outputFormat = "mp4", string aspectRatio = "original",
-        bool muteAudio = false, int? maxHeight = null, int? maxFps = null, bool preferNvenc = true)
+        bool muteAudio = false, int? maxHeight = null, int? maxFps = null, bool preferNvenc = true,
+        string videoCodec = "h264", double speed = 1.0)
     {
-        double dur = Math.Max(duration, 0.5);
+        double spd = Math.Clamp(speed, 0.25, 2.0);
+        double dur = Math.Max(duration / spd, 0.5);
         string fmt = outputFormat.ToLowerInvariant() is "mp4" or "webm" or "mkv" or "gif" ? outputFormat.ToLowerInvariant() : "mp4";
         double tMb = Math.Max(targetMb, 0.0);
 
@@ -115,6 +140,7 @@ public static class CompressorEngine
                 out_height = Even(gifH),
                 out_fps = gifFps,
                 output_format = "gif",
+                video_codec = "gif",
                 aspect_ratio = aspectRatio,
                 encoder = "gif_palette",
                 quality_label = "GIF 256-kolorów"
@@ -144,24 +170,26 @@ public static class CompressorEngine
             videoKbps = Math.Clamp((int)(totalKbps - audioKbps - 28.0), 180, 24000);
         }
 
+        string encoder = ResolveEncoder(fmt, videoCodec, preferNvenc);
+        // HEVC & AV1 achieve higher perceptual detail at lower bitrates
+        double codecFactor = encoder is "av1_nvenc" ? 1.45 : encoder is "hevc_nvenc" or "libx265" ? 1.25 : 1.0;
+        double effKbps = videoKbps * codecFactor;
+
         int chosenH = maxHeight.HasValue
             ? Math.Min(ch, maxHeight.Value)
-            : (unlimited || videoKbps >= 3200 ? Math.Min(ch, 1080)
-              : videoKbps >= 1350 ? Math.Min(ch, 720)
-              : videoKbps >= 750 ? Math.Min(ch, 540) : Math.Min(ch, 480));
+            : (unlimited || effKbps >= 3200 ? Math.Min(ch, 1080)
+              : effKbps >= 1350 ? Math.Min(ch, 720)
+              : effKbps >= 750 ? Math.Min(ch, 540) : Math.Min(ch, 480));
 
         int chosenFps = maxFps.HasValue
             ? Math.Min(sFps, maxFps.Value)
-            : (unlimited || videoKbps >= 2200 ? Math.Min(sFps, 60) : Math.Min(sFps, 30));
+            : (unlimited || effKbps >= 2200 ? Math.Min(sFps, 60) : Math.Min(sFps, 30));
 
         double scale = chosenH / (double)ch;
         int outW = Even((int)Math.Round(cw * scale));
         int outH = Even(chosenH);
 
-        string encoder = fmt == "webm" ? "libvpx-vp9"
-            : (preferNvenc && MediaEngine.IsNvencAvailable() ? "h264_nvenc" : "libx264");
-
-        double bpp = (videoKbps * 1000.0) / Math.Max(outW * outH * chosenFps, 1);
+        double bpp = (effKbps * 1000.0) / Math.Max(outW * outH * chosenFps, 1);
         string qLabel = unlimited || bpp >= 0.085 ? "Ultra ostra"
             : bpp >= 0.055 ? "Bardzo dobra"
             : bpp >= 0.035 ? "Dobra" : "Kompaktowa";
@@ -178,47 +206,67 @@ public static class CompressorEngine
             out_height = outH,
             out_fps = chosenFps,
             output_format = fmt,
+            video_codec = videoCodec,
             aspect_ratio = aspectRatio,
             encoder = encoder,
             quality_label = qLabel
         };
     }
 
-    private static (string? Filter, string? Map) BuildAudioFilter(
-        int trackCount, List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
-        double trimStart, double trimDur, bool muteAll)
+    private static string BuildAtempoChain(double speed)
     {
-        if (muteAll || trackCount <= 0) return (null, null);
+        // FFmpeg atempo supports 0.5..2.0 per stage -> chain if 0.25..0.5
+        if (Math.Abs(speed - 1.0) < 0.01) return "";
+        if (speed >= 0.5 && speed <= 2.0)
+            return $"atempo={speed.ToString("0.000", CultureInfo.InvariantCulture)}";
+        if (speed < 0.5)
+        {
+            double second = Math.Clamp(speed / 0.5, 0.5, 2.0);
+            return $"atempo=0.5,atempo={second.ToString("0.000", CultureInfo.InvariantCulture)}";
+        }
+        return "atempo=2.0";
+    }
+
+    private static (string? Filter, List<string> Maps, List<string> Titles) BuildAudioFilter(
+        int trackCount, List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
+        double trimStart, double outDur, bool muteAll, double speed, double audioFadeSec, bool keepSeparateTracks)
+    {
+        if (muteAll || trackCount <= 0) return (null, new(), new());
 
         var byIdx = trackMix.ToDictionary(t => t.index, t => t);
         var normMutes = new List<(double s, double e, int? tr)>();
         foreach (var seg in muteSegments)
         {
             double s = Math.Max(0.0, seg.start - trimStart);
-            double e = Math.Min(trimDur, seg.end - trimStart);
+            double e = Math.Min(outDur * speed, seg.end - trimStart);
             if (e - s >= 0.05) normMutes.Add((Math.Round(s, 3), Math.Round(e, 3), seg.track));
         }
 
+        string atempo = BuildAtempoChain(speed);
+        double fade = audioFadeSec > 0.01 ? Math.Min(audioFadeSec, outDur / 3.0) : 0;
+
         var chains = new List<string>();
         var labels = new List<string>();
+        var titles = new List<string>();
 
         for (int i = 0; i < trackCount; i++)
         {
             double vol = 1.0;
             bool muted = false;
             bool denoise = false;
+            string title = $"Track {i + 1}";
             if (byIdx.TryGetValue(i, out var cfg))
             {
                 vol = Math.Clamp(cfg.volume, 0.0, 2.0);
                 muted = cfg.muted;
                 denoise = cfg.denoise;
+                if (!string.IsNullOrWhiteSpace(cfg.title)) title = cfg.title;
             }
             if (muted || vol <= 0.001) continue;
 
             var ops = new List<string>();
             if (denoise)
             {
-                // Studio voice chain: remove rumble + FFT denoise + voice compressor + gentle dynamic leveling
                 ops.Add("highpass=f=85");
                 ops.Add("afftdn=nf=-25:tn=1");
                 ops.Add("acompressor=threshold=-20dB:ratio=3.5:attack=10:release=120:makeup=4dB");
@@ -233,16 +281,39 @@ public static class CompressorEngine
                     ops.Add($"volume=enable='between(t,{ms.ToString("0.000", CultureInfo.InvariantCulture)},{me.ToString("0.000", CultureInfo.InvariantCulture)})':volume=0");
             }
 
+            if (!string.IsNullOrEmpty(atempo)) ops.Add(atempo);
+            if (fade > 0)
+            {
+                string fStr = fade.ToString("0.000", CultureInfo.InvariantCulture);
+                string outSt = Math.Max(0, outDur - fade).ToString("0.000", CultureInfo.InvariantCulture);
+                ops.Add($"afade=t=in:st=0:d={fStr}");
+                ops.Add($"afade=t=out:st={outSt}:d={fStr}");
+            }
+
             string lbl = $"aud{i}";
             chains.Add($"[0:a:{i}]{(ops.Count > 0 ? string.Join(",", ops) : "anull")}[{lbl}]");
             labels.Add($"[{lbl}]");
+            titles.Add(title);
         }
 
-        if (labels.Count == 0) return (null, null);
+        if (labels.Count == 0) return (null, new(), new());
+
+        if (keepSeparateTracks)
+        {
+            var outMaps = new List<string>();
+            for (int k = 0; k < labels.Count; k++)
+            {
+                string ol = $"[asep{k}]";
+                chains.Add($"{labels[k]}alimiter=limit=0.95{ol}");
+                outMaps.Add(ol);
+            }
+            return (string.Join(";", chains), outMaps, titles);
+        }
+
         if (labels.Count == 1) chains.Add($"{labels[0]}alimiter=limit=0.95[aout]");
         else chains.Add($"{string.Join("", labels)}amix=inputs={labels.Count}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]");
 
-        return (string.Join(";", chains), "[aout]");
+        return (string.Join(";", chains), new List<string> { "[aout]" }, new List<string> { "Mix" });
     }
 
     public static CompressResult Compress(
@@ -251,11 +322,17 @@ public static class CompressorEngine
         double targetMb, string outputFormat, string aspectRatio, double cropX,
         bool muteAudio, List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
         int? maxHeight, int? maxFps, bool preferNvenc,
-        Action<double, string>? onProgress)
+        Action<double, string>? onProgress,
+        string videoCodec = "h264", double speed = 1.0, double audioFadeSec = 0.0,
+        bool keepSeparateTracks = false, List<KeepSegmentItem>? keepSegments = null)
     {
         var sw = Stopwatch.StartNew();
-        double dur = Math.Max(end - start, 0.5);
-        var plan = ComputePlan(dur, srcW, srcH, srcFps, hasAudio, targetMb, outputFormat, aspectRatio, muteAudio, maxHeight, maxFps, preferNvenc);
+        double spd = Math.Clamp(speed, 0.25, 2.0);
+        var segments = NormalizeKeepSegments(keepSegments, start, end);
+        double srcDur = segments.Sum(s => Math.Max(0.2, s.end - s.start));
+        double outDur = Math.Max(srcDur / spd, 0.5);
+
+        var plan = ComputePlan(srcDur, srcW, srcH, srcFps, hasAudio, targetMb, outputFormat, aspectRatio, muteAudio, maxHeight, maxFps, preferNvenc, videoCodec, spd);
         var crop = ComputeCropDims(srcW > 0 ? srcW : 1920, srcH > 0 ? srcH : 1080, aspectRatio, cropX);
 
         Directory.CreateDirectory(exportDir);
@@ -268,21 +345,29 @@ public static class CompressorEngine
 
         string encLabel = plan.encoder switch
         {
-            "h264_nvenc" => "GPU NVENC",
+            "h264_nvenc" => "GPU H.264 NVENC",
+            "hevc_nvenc" => "GPU HEVC NVENC",
+            "av1_nvenc" => "GPU AV1 NVENC",
             "libx264" => "CPU x264",
+            "libx265" => "CPU x265",
             "libvpx-vp9" => "VP9 WebM",
             "gif_palette" => "GIF",
             _ => plan.encoder
         };
         onProgress?.Invoke(3, $"Kodowanie ({encLabel}) • {plan.out_width}×{plan.out_height}@{plan.out_fps}");
 
-        var (ok, err) = RunPass(inputPath, outPath, start, dur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, onProgress, $"Kodowanie ({encLabel})...");
+        bool isMultiSeg = segments.Count > 1;
+        var (ok, err) = isMultiSeg
+            ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, $"Kodowanie ({encLabel})...")
+            : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, $"Kodowanie ({encLabel})...");
 
-        if (!ok && plan.encoder == "h264_nvenc")
+        if (!ok && plan.encoder.EndsWith("_nvenc"))
         {
             plan.encoder = "libx264";
             onProgress?.Invoke(5, "Przełączam na CPU x264...");
-            (ok, err) = RunPass(inputPath, outPath, start, dur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, onProgress, "Kodowanie (CPU x264)...");
+            (ok, err) = isMultiSeg
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, "Kodowanie (CPU x264)...")
+                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Kodowanie (CPU x264)...");
         }
 
         if (!ok) throw new InvalidOperationException("FFmpeg nie mógł wyeksportować klipu: " + err.Trim());
@@ -295,7 +380,9 @@ public static class CompressorEngine
             double ratio = (plan.target_bytes / (double)actualSize) * 0.93;
             int adjKbps = Math.Max((int)(plan.video_kbps * ratio), 140);
             onProgress?.Invoke(50, $"Dopasowywanie rozmiaru ({adjKbps} kbps) pod limit {targetMb:0.#} MB...");
-            var (ok2, err2) = RunPass(inputPath, outPath, start, dur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, onProgress, "Korekta pod limit Discorda...");
+            var (ok2, err2) = isMultiSeg
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, adjKbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, "Korekta pod limit Discorda...")
+                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Korekta pod limit Discorda...");
             if (!ok2) throw new InvalidOperationException("Błąd korekty rozmiaru: " + err2.Trim());
             actualSize = new FileInfo(outPath).Length;
             plan.video_kbps = adjKbps;
@@ -315,13 +402,26 @@ public static class CompressorEngine
         };
     }
 
+    private static List<KeepSegmentItem> NormalizeKeepSegments(List<KeepSegmentItem>? segs, double start, double end)
+    {
+        if (segs != null && segs.Count > 0)
+        {
+            var valid = segs.Where(s => s.end - s.start >= 0.2).OrderBy(s => s.start).ToList();
+            if (valid.Count > 0) return valid;
+        }
+        return new List<KeepSegmentItem> { new() { start = Math.Max(0, start), end = Math.Max(start + 0.5, end) } };
+    }
+
     private static (bool Ok, string Err) RunPass(
-        string inputPath, string outputPath, double start, double dur, CompressionPlan plan, int videoKbps,
+        string inputPath, string outputPath, double start, double srcDur, double outDur, CompressionPlan plan, int videoKbps,
         (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix,
-        List<MuteSegmentItem> muteSegments, bool muteAudio, Action<double, string>? onProgress, string stage)
+        List<MuteSegmentItem> muteSegments, bool muteAudio, double speed, double audioFadeSec, bool keepSeparateTracks,
+        Action<double, string>? onProgress, string stage)
     {
         var vf = new List<string>();
         if (plan.aspect_ratio != "original") vf.Add($"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}");
+        if (Math.Abs(speed - 1.0) > 0.01)
+            vf.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
         vf.Add($"scale={plan.out_width}:{plan.out_height}:flags=lanczos");
         vf.Add($"fps={plan.out_fps}");
 
@@ -330,44 +430,232 @@ public static class CompressorEngine
             "-hide_banner", "-loglevel", "error", "-y",
             "-ss", Math.Max(start, 0).ToString("0.000", CultureInfo.InvariantCulture),
             "-i", inputPath,
-            "-t", dur.ToString("0.000", CultureInfo.InvariantCulture)
+            "-t", srcDur.ToString("0.000", CultureInfo.InvariantCulture)
         };
 
         if (plan.output_format == "gif")
         {
             string fc = $"[0:v]{string.Join(",", vf)},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]";
             args.AddRange(new[] { "-filter_complex", fc, "-map", "[vout]", "-an", "-progress", "pipe:1", "-nostats", outputPath });
-            return ExecProgress(args, dur, outputPath, onProgress, stage);
+            return ExecProgress(args, outDur, outputPath, onProgress, stage);
         }
 
-        var (audioFc, audioMap) = BuildAudioFilter(trackCount, trackMix, muteSegments, start, dur, muteAudio || plan.audio_kbps <= 0);
+        var (audioFc, audioMaps, audioTitles) = BuildAudioFilter(trackCount, trackMix, muteSegments, start, outDur, muteAudio || plan.audio_kbps <= 0, speed, audioFadeSec, keepSeparateTracks);
         var fcParts = new List<string> { $"[0:v]{string.Join(",", vf)}[vout]" };
         if (audioFc != null) fcParts.Add(audioFc);
 
         args.AddRange(new[] { "-filter_complex", string.Join(";", fcParts), "-map", "[vout]" });
-        if (audioMap != null) args.AddRange(new[] { "-map", audioMap });
+        if (audioMaps.Count > 0)
+        {
+            foreach (var m in audioMaps) args.AddRange(new[] { "-map", m });
+        }
         else args.Add("-an");
 
+        AppendCodecArgs(args, plan, videoKbps, audioMaps.Count > 0, audioTitles);
+        args.AddRange(new[] { "-progress", "pipe:1", "-nostats", outputPath });
+        return ExecProgress(args, outDur, outputPath, onProgress, stage);
+    }
+
+    private static (bool Ok, string Err) RunMultiSegmentPass(
+        string inputPath, string outputPath, List<KeepSegmentItem> segments, double outDur, CompressionPlan plan, int videoKbps,
+        (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix,
+        bool muteAudio, double speed, double audioFadeSec, Action<double, string>? onProgress, string stage)
+    {
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath };
+        var fc = new List<string>();
+        bool hasA = !muteAudio && trackCount > 0 && plan.audio_kbps > 0 && plan.output_format != "gif";
+
+        // Mix audio tracks first across whole input, then trim each kept segment
+        if (hasA)
+        {
+            var (audioFc, audioMaps, _) = BuildAudioFilter(trackCount, trackMix, new(), 0, outDur, false, 1.0, 0, false);
+            if (audioFc != null && audioMaps.Count > 0)
+            {
+                fc.Add(audioFc.Replace("[aout]", "[amix_all]"));
+            }
+            else hasA = false;
+        }
+
+        var concatIns = new List<string>();
+        var postVf = new List<string>();
+        if (plan.aspect_ratio != "original") postVf.Add($"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}");
+        if (Math.Abs(speed - 1.0) > 0.01)
+            postVf.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
+        postVf.Add($"scale={plan.out_width}:{plan.out_height}:flags=lanczos");
+        postVf.Add($"fps={plan.out_fps}");
+
+        string atempo = BuildAtempoChain(speed);
+
+        for (int i = 0; i < segments.Count; i++)
+        {
+            string ss = segments[i].start.ToString("0.000", CultureInfo.InvariantCulture);
+            string ee = segments[i].end.ToString("0.000", CultureInfo.InvariantCulture);
+            fc.Add($"[0:v]trim=start={ss}:end={ee},setpts=PTS-STARTPTS[v{i}]");
+            concatIns.Add($"[v{i}]");
+            if (hasA)
+            {
+                fc.Add($"[amix_all]atrim=start={ss}:end={ee},asetpts=PTS-STARTPTS[a{i}]");
+                concatIns.Add($"[a{i}]");
+            }
+        }
+
+        if (hasA)
+        {
+            fc.Add($"{string.Join("", concatIns)}concat=n={segments.Count}:v=1:a=1[vcat][acat]");
+            fc.Add($"[vcat]{string.Join(",", postVf)}[vout]");
+
+            var aPost = new List<string>();
+            if (!string.IsNullOrEmpty(atempo)) aPost.Add(atempo);
+            if (audioFadeSec > 0.01)
+            {
+                double fade = Math.Min(audioFadeSec, outDur / 3.0);
+                string fStr = fade.ToString("0.000", CultureInfo.InvariantCulture);
+                string outSt = Math.Max(0, outDur - fade).ToString("0.000", CultureInfo.InvariantCulture);
+                aPost.Add($"afade=t=in:st=0:d={fStr}");
+                aPost.Add($"afade=t=out:st={outSt}:d={fStr}");
+            }
+            fc.Add($"[acat]{(aPost.Count > 0 ? string.Join(",", aPost) : "anull")}[aout]");
+            args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-map", "[aout]" });
+            AppendCodecArgs(args, plan, videoKbps, true, new List<string> { "Mix" });
+        }
+        else
+        {
+            fc.Add($"{string.Join("", concatIns)}concat=n={segments.Count}:v=1:a=0[vcat]");
+            if (plan.output_format == "gif")
+            {
+                fc.Add($"[vcat]{string.Join(",", postVf)},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]");
+                args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-an" });
+            }
+            else
+            {
+                fc.Add($"[vcat]{string.Join(",", postVf)}[vout]");
+                args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-an" });
+                AppendCodecArgs(args, plan, videoKbps, false, new());
+            }
+        }
+
+        args.AddRange(new[] { "-progress", "pipe:1", "-nostats", outputPath });
+        return ExecProgress(args, outDur, outputPath, onProgress, stage);
+    }
+
+    private static void AppendCodecArgs(List<string> args, CompressionPlan plan, int videoKbps, bool hasAudioOut, List<string> audioTitles)
+    {
         int maxrate = (int)(videoKbps * 1.12);
         int bufsize = (int)(videoKbps * 1.35);
 
         if (plan.encoder == "libvpx-vp9")
             args.AddRange(new[] { "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "5", "-b:v", $"{videoKbps}k", "-maxrate", $"{maxrate}k", "-bufsize", $"{bufsize}k", "-pix_fmt", "yuv420p" });
-        else if (plan.encoder == "h264_nvenc")
-            args.AddRange(new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-b:v", $"{videoKbps}k", "-maxrate", $"{maxrate}k", "-bufsize", $"{bufsize}k", "-spatial-aq", "1", "-pix_fmt", "yuv420p" });
+        else if (plan.encoder is "h264_nvenc" or "hevc_nvenc" or "av1_nvenc")
+        {
+            args.AddRange(new[] { "-c:v", plan.encoder, "-preset", "p4", "-rc", "vbr", "-b:v", $"{videoKbps}k", "-maxrate", $"{maxrate}k", "-bufsize", $"{bufsize}k", "-spatial-aq", "1", "-pix_fmt", "yuv420p" });
+            if (plan.encoder == "hevc_nvenc" && plan.output_format == "mp4")
+                args.AddRange(new[] { "-tag:v", "hvc1" }); // Better Windows/Discord compatibility
+        }
+        else if (plan.encoder == "libx265")
+            args.AddRange(new[] { "-c:v", "libx265", "-preset", "veryfast", "-b:v", $"{videoKbps}k", "-maxrate", $"{maxrate}k", "-bufsize", $"{bufsize}k", "-pix_fmt", "yuv420p", "-tag:v", "hvc1" });
         else
             args.AddRange(new[] { "-c:v", "libx264", "-preset", "veryfast", "-b:v", $"{videoKbps}k", "-maxrate", $"{maxrate}k", "-bufsize", $"{bufsize}k", "-pix_fmt", "yuv420p" });
 
-        if (audioMap != null)
+        if (hasAudioOut)
         {
             if (plan.output_format == "webm") args.AddRange(new[] { "-c:a", "libopus", "-b:a", $"{plan.audio_kbps}k", "-ac", "2" });
             else args.AddRange(new[] { "-c:a", "aac", "-b:a", $"{plan.audio_kbps}k", "-ac", "2" });
+
+            for (int i = 0; i < audioTitles.Count; i++)
+                args.AddRange(new[] { $"-metadata:s:a:{i}", $"title={audioTitles[i]}" });
         }
 
         if (plan.output_format == "mp4") args.AddRange(new[] { "-movflags", "+faststart" });
-        args.AddRange(new[] { "-progress", "pipe:1", "-nostats", outputPath });
+    }
 
-        return ExecProgress(args, dur, outputPath, onProgress, stage);
+    /// <summary>Ultra-fast stream-copy lossless trim (~0.2s, zero quality loss) + optional move original to Recycle Bin.</summary>
+    public static (string OutputPath, string Filename, long SizeBytes, double ElapsedSec) LosslessTrim(
+        string inputPath, double start, double end, bool deleteOriginal)
+    {
+        var sw = Stopwatch.StartNew();
+        double dur = Math.Max(end - start, 0.5);
+        string dir = Path.GetDirectoryName(inputPath) ?? AppPaths.RecordingsDir;
+        string ext = Path.GetExtension(inputPath);
+        if (string.IsNullOrEmpty(ext)) ext = ".mp4";
+        string stem = Sanitize(Path.GetFileNameWithoutExtension(inputPath));
+        string outName = $"{stem}_trim_{DateTime.Now:HHmmss}{ext}";
+        string outPath = Path.Combine(dir, outName);
+
+        var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        var args = new List<string>
+        {
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", Math.Max(start, 0).ToString("0.000", CultureInfo.InvariantCulture),
+            "-i", inputPath,
+            "-t", dur.ToString("0.000", CultureInfo.InvariantCulture),
+            "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"
+        };
+        if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) args.AddRange(new[] { "-movflags", "+faststart" });
+        args.Add(outPath);
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(30_000);
+        if (p.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 4096)
+            throw new InvalidOperationException("Bezstratne przycinanie nie powiodło się: " + err.Trim());
+
+        if (deleteOriginal) Win32Helpers.MoveToRecycleBin(inputPath);
+
+        long sz = new FileInfo(outPath).Length;
+        return (Path.GetFullPath(outPath), outName, sz, Math.Round(sw.Elapsed.TotalSeconds, 2));
+    }
+
+    /// <summary>Merge multiple selected clips into one compilation MP4 (normalized to 1080p60 NVENC/x264).</summary>
+    public static (string OutputPath, string Filename, long SizeBytes, double ElapsedSec) MergeClips(
+        List<string> inputPaths, string outputDir, bool preferNvenc = true)
+    {
+        if (inputPaths.Count < 2) throw new ArgumentException("Wybierz co najmniej 2 klipy do sklejenia");
+        var sw = Stopwatch.StartNew();
+        Directory.CreateDirectory(outputDir);
+        string outName = $"Kompilacja_{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4";
+        string outPath = Path.Combine(outputDir, outName);
+
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y" };
+        var fc = new List<string>();
+        var ins = new List<string>();
+
+        for (int i = 0; i < inputPaths.Count; i++)
+        {
+            args.AddRange(new[] { "-i", inputPaths[i] });
+            fc.Add($"[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=60,setsar=1,format=yuv420p[v{i}]");
+            fc.Add($"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]");
+            ins.Add($"[v{i}][a{i}]");
+        }
+        fc.Add($"{string.Join("", ins)}concat=n={inputPaths.Count}:v=1:a=1[vout][aout]");
+        args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-map", "[aout]" });
+
+        if (preferNvenc && MediaEngine.IsNvencAvailable())
+            args.AddRange(new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "14000k" });
+        else
+            args.AddRange(new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "20" });
+
+        args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outPath });
+
+        var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(180_000);
+        if (p.ExitCode != 0 || !File.Exists(outPath))
+            throw new InvalidOperationException("Błąd sklejania kompilacji: " + err.Trim());
+
+        return (Path.GetFullPath(outPath), outName, new FileInfo(outPath).Length, Math.Round(sw.Elapsed.TotalSeconds, 2));
     }
 
     private static (bool Ok, string Err) ExecProgress(List<string> args, double dur, string outputPath, Action<double, string>? onProgress, string stage)

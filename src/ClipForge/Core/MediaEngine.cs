@@ -36,7 +36,7 @@ public static class MediaEngine
 {
     private static readonly object CacheLock = new();
     private static Dictionary<string, VideoMeta> _metaCache = new(StringComparer.OrdinalIgnoreCase);
-    private static bool? _nvencAvailable;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _encoderAvail = new(StringComparer.OrdinalIgnoreCase);
 
     static MediaEngine()
     {
@@ -50,9 +50,12 @@ public static class MediaEngine
         return Convert.ToHexString(hash).ToLowerInvariant()[..16];
     }
 
-    public static bool IsNvencAvailable()
+    public static bool IsNvencAvailable() => IsEncoderAvailable("h264_nvenc");
+
+    public static bool IsEncoderAvailable(string encoderName)
     {
-        if (_nvencAvailable.HasValue) return _nvencAvailable.Value;
+        if (_encoderAvail.TryGetValue(encoderName, out bool cached)) return cached;
+        bool ok = false;
         try
         {
             var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
@@ -62,14 +65,46 @@ public static class MediaEngine
                 RedirectStandardError = true,
                 RedirectStandardOutput = true
             };
-            foreach (var a in new[] { "-hide_banner", "-y", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1:r=30", "-c:v", "h264_nvenc", "-f", "null", "-" })
+            foreach (var a in new[] { "-hide_banner", "-y", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1:r=30", "-c:v", encoderName, "-f", "null", "-" })
                 psi.ArgumentList.Add(a);
             using var p = Process.Start(psi)!;
             p.WaitForExit(7000);
-            _nvencAvailable = p.ExitCode == 0;
+            ok = p.ExitCode == 0;
         }
-        catch { _nvencAvailable = false; }
-        return _nvencAvailable.Value;
+        catch { ok = false; }
+        _encoderAvail[encoderName] = ok;
+        return ok;
+    }
+
+    public static string? ExtractFramePng(string inputPath, double timeSec, string aspectRatio = "original", double cropX = 0.5, int srcW = 1920, int srcH = 1080)
+    {
+        try
+        {
+            string framesDir = Path.Combine(AppPaths.CacheDir, "frames");
+            Directory.CreateDirectory(framesDir);
+            string outFile = Path.Combine(framesDir, $"frame_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..4]}.png");
+
+            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
+            var args = new List<string>
+            {
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", Math.Max(0, timeSec).ToString("0.000", CultureInfo.InvariantCulture),
+                "-i", inputPath,
+                "-frames:v", "1"
+            };
+            if (aspectRatio != "original")
+            {
+                var crop = CompressorEngine.ComputeCropDims(srcW > 0 ? srcW : 1920, srcH > 0 ? srcH : 1080, aspectRatio, cropX);
+                args.AddRange(new[] { "-vf", $"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}" });
+            }
+            args.Add(outFile);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            using var p = Process.Start(psi)!;
+            p.WaitForExit(12_000);
+            return p.ExitCode == 0 && File.Exists(outFile) && new FileInfo(outFile).Length > 512 ? outFile : null;
+        }
+        catch { return null; }
     }
 
     private static void LoadMetaCache()

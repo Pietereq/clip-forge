@@ -1133,3 +1133,176 @@ html, body {
 .update-box-info strong { display: block; font-size: 12px; color: var(--text-1); }
 .update-box-info small { font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--text-3); }
 .update-box-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+
+/* ==================== v2.2.0 POWER-USER STUDIO ADDITIONS ==================== */
+.clip-card.bulk-selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.35);
+}
+.clip-select-chk {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(12, 13, 18, 0.78);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0;
+  z-index: 6;
+  transition: opacity 0.14s, background 0.14s, border-color 0.14s;
+}
+.clip-card:hover .clip-select-chk,
+.clip-card.bulk-selected .clip-select-chk { opacity: 1; }
+.clip-card.bulk-selected .clip-select-chk {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.clip-badge-src { left: 32px !important; }
+
+/* Hover Video Scrubbing */
+.hover-scrub-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 2;
+  pointer-events: none;
+  background: #000;
+}
+.hover-scrub-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.2);
+  z-index: 5;
+  pointer-events: none;
+}
+.hover-scrub-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+}
+
+/* Floating Bulk Action Bar */
+.bulk-bar {
+  position: sticky;
+  bottom: 14px;
+  margin: 14px auto 0;
+  width: fit-content;
+  max-width: 96%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 40;
+}
+.bulk-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bulk-select { height: 28px; padding: 2px 8px; font-size: 12px; width: 170px; }
+
+/* Lossless Trim Box & Editor Controls */
+.lossless-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.zoom-ctrl-grp,
+.master-vol-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-left: 1px solid var(--border);
+  margin-left: 4px;
+}
+.master-vol-slider {
+  width: 62px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Split / Multi-Segment Keep Blocks */
+.keep-segments-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.keep-seg-block {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border: 1.5px solid var(--accent);
+  background: rgba(var(--accent-rgb), 0.16);
+  border-radius: 3px;
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 2px 3px;
+}
+.keep-seg-block.selected {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.22);
+}
+.keep-seg-del {
+  background: rgba(239, 68, 68, 0.85);
+  color: #fff;
+  border: none;
+  border-radius: 3px;
+  font-size: 9px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.keep-seg-del:hover { opacity: 1; }
+
+/* Timeline Bookmark Markers */
+.marker-pin {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #f59e0b;
+  z-index: 6;
+  cursor: pointer;
+}
+.marker-pin::before {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  background: #f59e0b;
+  clip-path: polygon(50% 100%, 0 0, 100% 0);
+}
+
+/* Zoomable Timeline Scroll */
+.nle-tracks-wrap { overflow-x: auto; }
+.nle-tracks-wrap.is-zoomed .nle-row { min-width: var(--tl-width, 100%); }
+.nle-tracks-wrap.is-zoomed .nle-track-head {
+  position: sticky;
+  left: 0;
+  z-index: 8;
+  background: var(--bg-panel);
+}
+.nle-tracks-wrap.is-zoomed .nle-playhead-overlay { min-width: calc(var(--tl-width, 100%) - 180px); }

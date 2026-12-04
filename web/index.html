@@ -145,6 +145,19 @@
 
         <div class="clips-grid" id="clipsGrid"></div>
 
+        <!-- Bulk Multi-Select Floating Action Bar -->
+        <div class="bulk-bar hidden" id="bulkActionBar">
+          <strong id="bulkCountLabel">Zaznaczono: 0</strong>
+          <div class="bulk-actions">
+            <select id="bulkFolderSelect" class="select-ctrl bulk-select" aria-label="Przenieś do folderu">
+              <option value="">Przenieś do folderu...</option>
+            </select>
+            <button class="btn-secondary btn-xs" id="btnBulkMerge" type="button" title="Sklej zaznaczone klipy w jedną kompilację MP4">Sklej w kompilację</button>
+            <button class="btn-danger btn-xs" id="btnBulkDelete" type="button">Usuń do Kosza</button>
+            <button class="icon-btn-sm" id="btnBulkClear" type="button" title="Odznacz wszystko">✕</button>
+          </div>
+        </div>
+
         <div class="empty-state hidden" id="emptyState">
           <svg class="empty-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9"/></svg>
           <h3>Brak klipów w tym widoku</h3>
@@ -196,10 +209,22 @@
               <div class="field-grp">
                 <label>FPS</label>
                 <select id="recFps" class="select-ctrl">
+                  <option value="120">120 fps</option>
                   <option value="60" selected>60 fps</option>
                   <option value="30">30 fps</option>
                 </select>
               </div>
+              <div class="field-grp">
+                <label>Kodek nagrywania</label>
+                <select id="recVideoCodec" class="select-ctrl">
+                  <option value="h264" selected>H.264 (NVENC)</option>
+                  <option value="hevc">HEVC / H.265</option>
+                  <option value="av1">AV1 (RTX 40/50)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="deck-row-2">
               <div class="field-grp">
                 <label>Skrót / przycisk klipu</label>
                 <button type="button" id="recHotkeyBtn" class="hotkey-btn" title="Kliknij i wciśnij dowolny klawisz, kombinację lub przycisk myszy (Mouse4/Mouse5)">
@@ -207,6 +232,11 @@
                   <small>Zmień</small>
                 </button>
               </div>
+              <label class="switch-row" style="align-self:end;padding-bottom:6px;">
+                <input type="checkbox" id="recRamBuffer" checked />
+                <span class="switch-ui"></span>
+                <span>Bufor w RAM (0 zużycia SSD)</span>
+              </label>
             </div>
 
             <div class="field-grp">
@@ -284,6 +314,7 @@
                 <span class="mono-val" id="recLiveTimer">00:00</span>
               </div>
               <div class="rec-active-actions">
+                <button class="btn-secondary btn-xs" id="btnAddLiveMarker" type="button" title="Dodaj zakładkę/marker na osi czasu">Marker</button>
                 <button class="btn-primary" id="btnSaveReplayNow" type="button">Zapisz klip</button>
                 <button class="btn-danger" id="btnStopRecorder" type="button">Zatrzymaj</button>
               </div>
@@ -443,6 +474,27 @@
 
                 <div class="deck-row-2">
                   <div class="field-grp">
+                    <label for="optCodec">Kodek wideo</label>
+                    <select id="optCodec" class="select-ctrl">
+                      <option value="h264" selected>H.264 (Kompatybilny)</option>
+                      <option value="hevc">HEVC / H.265 (Ostrzejszy)</option>
+                      <option value="av1">AV1 NVENC (Max jakość)</option>
+                    </select>
+                  </div>
+                  <div class="field-grp">
+                    <label for="optSpeed">Prędkość</label>
+                    <select id="optSpeed" class="select-ctrl">
+                      <option value="0.5">0.5× (Slow-Mo)</option>
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1× (Normalna)</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2× (Fast)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="deck-row-2">
+                  <div class="field-grp">
                     <label for="optResolution">Rozdzielczość</label>
                     <select id="optResolution" class="select-ctrl">
                       <option value="auto" selected>Auto</option>
@@ -471,10 +523,31 @@
                 </div>
 
                 <label class="switch-row">
+                  <input type="checkbox" id="optAudioFade" checked />
+                  <span class="switch-ui"></span>
+                  <span>Płynne wejście/wyjście audio (Fade 0.25s)</span>
+                </label>
+
+                <label class="switch-row">
+                  <input type="checkbox" id="optSeparateTracks" />
+                  <span class="switch-ui"></span>
+                  <span>Zachowaj osobne ścieżki audio (do DaVinci/Premiere)</span>
+                </label>
+
+                <label class="switch-row">
                   <input type="checkbox" id="optCopyClipboard" checked />
                   <span class="switch-ui"></span>
                   <span>Kopiuj gotowy plik do schowka (Ctrl+V)</span>
                 </label>
+
+                <div class="lossless-box">
+                  <button class="btn-secondary btn-xs" id="btnLosslessTrim" type="button" style="width:100%;" title="Przytnij natychmiast przez -c copy bez rekompresji (0.2s)">Przytnij bezstratnie (0.2s, bez utraty jakości)</button>
+                  <label class="switch-row" style="margin-top:6px;">
+                    <input type="checkbox" id="optLosslessDelOrig" />
+                    <span class="switch-ui"></span>
+                    <span>Przenieś oryginał do Kosza po przycięciu</span>
+                  </label>
+                </div>
 
                 <div class="progress-panel hidden" id="progressBox">
                   <div class="label-between">
@@ -507,20 +580,35 @@
             </div>
 
             <div class="transport-center">
+              <button class="icon-btn-sm" id="btnUndoEdit" type="button" title="Cofnij (Ctrl+Z)">↶</button>
+              <button class="icon-btn-sm" id="btnRedoEdit" type="button" title="Ponów (Ctrl+Y)">↷</button>
               <button class="icon-btn-sm" id="btnSetIn" type="button" title="Ustaw początek (I)">[ Start</button>
-              <button class="icon-btn-sm" id="btnStepBack" type="button" title="-1s">
+              <button class="icon-btn-sm" id="btnFrameBack" type="button" title="-1 klatka (,)">‹1f</button>
+              <button class="icon-btn-sm" id="btnStepBack" type="button" title="-1s (Shift+←)">
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
               </button>
-              <button class="play-btn" id="btnPlayPause" type="button" title="Odtwórz / Pauza (Spacja)">
+              <button class="play-btn" id="btnPlayPause" type="button" title="Odtwórz / Pauza (Spacja / K)">
                 <svg id="iconPlay" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20"/></svg>
                 <svg id="iconPause" class="hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
               </button>
-              <button class="icon-btn-sm" id="btnStepFwd" type="button" title="+1s">
+              <button class="icon-btn-sm" id="btnStepFwd" type="button" title="+1s (Shift+→)">
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
               </button>
+              <button class="icon-btn-sm" id="btnFrameFwd" type="button" title="+1 klatka (.)">1f›</button>
               <button class="icon-btn-sm" id="btnSetOut" type="button" title="Ustaw koniec (O)">Koniec ]</button>
+              <button class="icon-btn-sm" id="btnSplitSegment" type="button" title="Podziel w miejscu kursora (S) — pozwala wyciąć środek">Podziel (S)</button>
               <button class="icon-btn-sm active" id="btnLoopTrim" type="button" title="Zapętlaj zaznaczenie">Pętla</button>
-              <button class="icon-btn-sm" id="btnAddMuteSegment" type="button" title="Wycisz fragment audio na osi czasu (M)">Wycisz fragment</button>
+              <button class="icon-btn-sm" id="btnAddMuteSegment" type="button" title="Wycisz fragment audio na osi czasu (M)">Wycisz</button>
+              <button class="icon-btn-sm" id="btnCaptureFrame" type="button" title="Zrzut bieżącej klatki PNG prosto do schowka (Ctrl+V)">PNG</button>
+              <div class="zoom-ctrl-grp" title="Przybliżenie osi czasu (Ctrl + kółko myszy)">
+                <button class="icon-btn-sm" id="btnZoomOut" type="button">−</button>
+                <span class="mono-val" id="timelineZoomLabel">1×</span>
+                <button class="icon-btn-sm" id="btnZoomIn" type="button">+</button>
+              </div>
+              <div class="master-vol-grp" title="Głośność podglądu Master">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:13px;height:13px;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/></svg>
+                <input type="range" id="masterVolSlider" min="0" max="100" value="100" class="master-vol-slider" />
+              </div>
             </div>
 
             <div class="transport-right">
@@ -554,6 +642,7 @@
                 </div>
                 <div class="nle-lane nle-video-lane" id="videoLane">
                   <div class="video-hatch-bg"></div>
+                  <div class="keep-segments-layer" id="keepSegmentsLayer"></div>
                   <div class="trim-bracket" id="trimBracket">
                     <div class="trim-grip grip-l" id="handleLeft"></div>
                     <div class="trim-grip grip-r" id="handleRight"></div>
@@ -730,6 +819,31 @@
               </button>
             </div>
 
+            <div class="label-between">
+              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Drugi skrót klipu (osobna długość bufora):</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <select id="cfgSecondarySec" class="select-ctrl" style="width:82px;">
+                  <option value="15">15 s</option>
+                  <option value="30" selected>30 s</option>
+                  <option value="60">1 min</option>
+                  <option value="180">3 min</option>
+                  <option value="300">5 min</option>
+                </select>
+                <button type="button" id="cfgSecondaryHotkeyBtn" class="hotkey-btn hotkey-btn-sm">
+                  <span id="cfgSecondaryHotkeyLabel">Alt+F9</span>
+                  <small>Zmień</small>
+                </button>
+              </div>
+            </div>
+
+            <div class="label-between">
+              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Skrót zakładki / markera na osi czasu w trakcie gry:</span>
+              <button type="button" id="cfgMarkerHotkeyBtn" class="hotkey-btn hotkey-btn-sm">
+                <span id="cfgMarkerHotkeyLabel">Alt+F8</span>
+                <small>Zmień</small>
+              </button>
+            </div>
+
             <label class="switch-row">
               <input type="checkbox" id="cfgStartWindows" />
               <span class="switch-ui"></span>
@@ -747,6 +861,66 @@
               <span class="switch-ui"></span>
               <span>Akceleracja sprzętowa GPU (NVIDIA NVENC)</span>
             </label>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="section-cap">Nagrywanie, Bufor RAM i Prywatność</div>
+          <div class="settings-toggles">
+            <label class="switch-row">
+              <input type="checkbox" id="cfgPauseDrmPrivacy" checked />
+              <span class="switch-ui"></span>
+              <span>Auto-pauza nagrywania na DRM i oknach prywatnych (Netflix, Disney+, Prime, Incognito, bankowość, menedżery haseł)</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgRamBuffer" checked />
+              <span class="switch-ui"></span>
+              <span>Bufor Replay w pamięci RAM (zero zapisów na SSD, brak uciętej końcówki)</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgAutoDetectGame" checked />
+              <span class="switch-ui"></span>
+              <span>Automatycznie rozpoznawaj nazwę aktywnej gry przy zapisywaniu klipu</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgAutoRecordGames" />
+              <span class="switch-ui"></span>
+              <span>Nagrywaj bufor Replay tylko gdy wykryto uruchomioną grę (auto-start i auto-stop)</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgDynamicAudio" checked />
+              <span class="switch-ui"></span>
+              <span>Dynamicznie dodawaj nowo uruchomione aplikacje audio (gra/Discord odpalone po starcie bufora)</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgHdrTonemap" />
+              <span class="switch-ui"></span>
+              <span>Tonemapping HDR → SDR (zapobiega wypranym kolorom na monitorach HDR)</span>
+            </label>
+
+            <label class="switch-row">
+              <input type="checkbox" id="cfgInGameIndicator" />
+              <span class="switch-ui"></span>
+              <span>Dyskretny wskaźnik stanu nagrywania OSD w prawym górnym rogu ekranu</span>
+            </label>
+
+            <div class="label-between">
+              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Automatyczny limit miejsca na nagrania (najstarsze nieulubione trafią do Kosza):</span>
+              <select id="cfgStorageQuota" class="select-ctrl" style="width:130px;">
+                <option value="0" selected>Bez limitu</option>
+                <option value="20">Maks. 20 GB</option>
+                <option value="50">Maks. 50 GB</option>
+                <option value="100">Maks. 100 GB</option>
+                <option value="200">Maks. 200 GB</option>
+              </select>
+            </div>
           </div>
         </div>
 
