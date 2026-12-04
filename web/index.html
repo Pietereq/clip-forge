@@ -68,6 +68,15 @@
       </div>
       <div class="games-list" id="gamesList"></div>
 
+      <!-- Storage Quota Exceeded Banner (Interactive Cleanup Proposal) -->
+      <div class="quota-banner hidden" id="sidebarQuotaBanner">
+        <div class="update-banner-top">
+          <span class="quota-dot"></span>
+          <strong id="sidebarQuotaTitle">Przekroczono limit dysku</strong>
+        </div>
+        <button class="btn-secondary btn-xs" id="btnOpenStorageCleanup" type="button" style="width:100%">Przejrzyj propozycje</button>
+      </div>
+
       <!-- Subtle GitHub Update Available Banner (shown only when newer release exists) -->
       <div class="update-banner hidden" id="sidebarUpdateBanner">
         <div class="update-banner-top">
@@ -232,11 +241,17 @@
                   <small>Zmień</small>
                 </button>
               </div>
-              <label class="switch-row" style="align-self:end;padding-bottom:6px;">
-                <input type="checkbox" id="recRamBuffer" checked />
-                <span class="switch-ui"></span>
-                <span>Bufor w RAM (0 zużycia SSD)</span>
-              </label>
+              <div class="field-grp">
+                <div class="label-between">
+                  <label for="recBufferStorageMode">Pamięć bufora</label>
+                  <span class="est-badge" id="recBufferEstBadge">~185 MB • RAM</span>
+                </div>
+                <select id="recBufferStorageMode" class="select-ctrl">
+                  <option value="auto" selected>Auto (RAM ≤ limit, powyżej Dysk)</option>
+                  <option value="ram">Zawsze RAM (0 zużycia SSD)</option>
+                  <option value="disk">Zawsze Dysk (oszczędza RAM)</option>
+                </select>
+              </div>
             </div>
 
             <div class="field-grp">
@@ -476,9 +491,9 @@
                   <div class="field-grp">
                     <label for="optCodec">Kodek wideo</label>
                     <select id="optCodec" class="select-ctrl">
-                      <option value="h264" selected>H.264 (Kompatybilny)</option>
-                      <option value="hevc">HEVC / H.265 (Ostrzejszy)</option>
-                      <option value="av1">AV1 NVENC (Max jakość)</option>
+                      <option value="h264" selected>H.264 — 100% Discord inline (Zalecany)</option>
+                      <option value="av1">AV1 NVENC — 2× ostrzejszy (Discord OK)</option>
+                      <option value="hevc">HEVC / H.265 — archiwum / lokalnie</option>
                     </select>
                   </div>
                   <div class="field-grp">
@@ -570,8 +585,13 @@
           </aside>
         </div>
 
+        <!-- Hover-Resizable Horizontal Splitter (drag up/down to resize timeline editor; double-click to reset) -->
+        <div class="nle-resizer" id="nleResizeSplitter" title="Przeciągnij w górę/dół aby powiększyć lub pomniejszyć edytor (dwuklik = reset)">
+          <span class="nle-resizer-grip"></span>
+        </div>
+
         <!-- Bottom Full-Width SteelSeries GG-Style Multi-Track Waveform Timeline -->
-        <div class="nle-bottom">
+        <div class="nle-bottom" id="nleBottom">
           <!-- Transport & Action Strip -->
           <div class="nle-transport-bar">
             <div class="transport-left">
@@ -598,8 +618,11 @@
               <button class="icon-btn-sm" id="btnSetOut" type="button" title="Ustaw koniec (O)">Koniec ]</button>
               <button class="icon-btn-sm" id="btnSplitSegment" type="button" title="Podziel w miejscu kursora (S) — pozwala wyciąć środek">Podziel (S)</button>
               <button class="icon-btn-sm active" id="btnLoopTrim" type="button" title="Zapętlaj zaznaczenie">Pętla</button>
-              <button class="icon-btn-sm" id="btnAddMuteSegment" type="button" title="Wycisz fragment audio na osi czasu (M)">Wycisz</button>
+              <button class="icon-btn-sm" id="btnAddMuteSegment" type="button" title="Przycisz lub wycisz fragment audio na osi czasu (M)">Przycisz (M)</button>
               <button class="icon-btn-sm" id="btnCaptureFrame" type="button" title="Zrzut bieżącej klatki PNG prosto do schowka (Ctrl+V)">PNG</button>
+              <button class="icon-btn-sm active" id="btnToggleGroupedMixer" type="button" title="Przełącz widok uproszczony (Game / Chat / Mic) vs wszystkie aplikacje osobno">Game/Chat/Mic</button>
+              <button class="icon-btn-sm" id="btnCycleTrackHeight" type="button" title="Zmień wysokość ścieżek audio (Kompakt / Standard / Duże)">↕ Ścieżki</button>
+              <button class="icon-btn-sm hidden" id="btnRestoreHiddenTracks" type="button" title="Przywróć ukryte ścieżki audio">Przywróć (0)</button>
               <div class="zoom-ctrl-grp" title="Przybliżenie osi czasu (Ctrl + kółko myszy)">
                 <button class="icon-btn-sm" id="btnZoomOut" type="button">−</button>
                 <span class="mono-val" id="timelineZoomLabel">1×</span>
@@ -660,9 +683,9 @@
             </div>
           </div>
 
-          <!-- Compact Segment Mute Strip (visible when >=1 mute segments exist) -->
+          <!-- Compact Segment Mute / Ducking Strip (visible when >=1 mute/duck segments exist) -->
           <div class="mute-bar hidden" id="muteSegmentsBar">
-            <span class="tiny-label">Wyciszone fragmenty:</span>
+            <span class="tiny-label">Przyciszone / wyciszone fragmenty:</span>
             <div class="mute-pills-list" id="muteSegmentsList"></div>
           </div>
         </div>
@@ -867,18 +890,54 @@
         <hr class="divider" />
 
         <div class="settings-section">
-          <div class="section-cap">Nagrywanie, Bufor RAM i Prywatność</div>
+          <div class="section-cap">Nagrywanie, Bufor RAM/Dysk i Prywatność</div>
           <div class="settings-toggles">
             <label class="switch-row">
               <input type="checkbox" id="cfgPauseDrmPrivacy" checked />
               <span class="switch-ui"></span>
-              <span>Auto-pauza nagrywania na DRM i oknach prywatnych (Netflix, Disney+, Prime, Incognito, bankowość, menedżery haseł)</span>
+              <span>Auto-pauza nagrywania na DRM i oknach prywatnych (tolerancja 5s: Netflix, Disney+, Prime, Incognito, bankowość, menedżery haseł)</span>
             </label>
 
+            <div class="deck-row-2" style="margin:2px 0 4px;">
+              <div class="field-grp">
+                <label for="cfgDrmCustom">Dodatkowe prywatne słowa kluczowe (po przecinku)</label>
+                <input type="text" id="cfgDrmCustom" class="input-ctrl" placeholder="np. twitch, messenger, telegram" />
+              </div>
+              <div class="field-grp">
+                <label for="cfgDrmExcluded">Wyjątki (nie pauzuj dla)</label>
+                <input type="text" id="cfgDrmExcluded" class="input-ctrl" placeholder="np. spotify, discord" />
+              </div>
+            </div>
+
+            <div class="deck-row-2">
+              <div class="field-grp">
+                <label for="cfgBufferStorageMode">Miejsce bufora Replay</label>
+                <select id="cfgBufferStorageMode" class="select-ctrl">
+                  <option value="auto" selected>Auto (RAM ≤ limit, powyżej Dysk)</option>
+                  <option value="ram">Zawsze RAM (0 zużycia SSD)</option>
+                  <option value="disk">Zawsze Dysk (oszczędza RAM)</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label for="cfgRamLimitMb">Limit RAM dla trybu Auto</label>
+                <select id="cfgRamLimitMb" class="select-ctrl">
+                  <option value="256">256 MB</option>
+                  <option value="512" selected>512 MB (Zalecane)</option>
+                  <option value="1024">1024 MB (1 GB)</option>
+                  <option value="1536">1536 MB (1.5 GB)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="label-between">
+              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Folder bufora dyskowego: <code id="cfgDiskBufferDir">Domyślny</code></span>
+              <button class="btn-secondary btn-xs" id="btnPickBufferDir" type="button">Zmień dysk/folder</button>
+            </div>
+
             <label class="switch-row">
-              <input type="checkbox" id="cfgRamBuffer" checked />
+              <input type="checkbox" id="cfgGroupedAudioMixer" checked />
               <span class="switch-ui"></span>
-              <span>Bufor Replay w pamięci RAM (zero zapisów na SSD, brak uciętej końcówki)</span>
+              <span>Uproszczony mikser audio w edytorze: grupuj aplikacje w Game / Chat / Mic (z rozwijaniem na pojedyncze aplikacje)</span>
             </label>
 
             <label class="switch-row">
@@ -896,7 +955,7 @@
             <label class="switch-row">
               <input type="checkbox" id="cfgDynamicAudio" checked />
               <span class="switch-ui"></span>
-              <span>Dynamicznie dodawaj nowo uruchomione aplikacje audio (gra/Discord odpalone po starcie bufora)</span>
+              <span>Bezpieczne dynamiczne audio (dodaje ścieżkę nowo uruchomionej gry bez zerowania bufora w trakcie meczu)</span>
             </label>
 
             <label class="switch-row">
@@ -911,15 +970,28 @@
               <span>Dyskretny wskaźnik stanu nagrywania OSD w prawym górnym rogu ekranu</span>
             </label>
 
+            <div class="deck-row-2">
+              <div class="field-grp">
+                <label for="cfgStorageQuota">Limit miejsca na nagrania</label>
+                <select id="cfgStorageQuota" class="select-ctrl">
+                  <option value="0" selected>Bez limitu</option>
+                  <option value="20">Maks. 20 GB</option>
+                  <option value="50">Maks. 50 GB</option>
+                  <option value="100">Maks. 100 GB</option>
+                  <option value="200">Maks. 200 GB</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label for="cfgStorageQuotaMode">Po przekroczeniu limitu</label>
+                <select id="cfgStorageQuotaMode" class="select-ctrl">
+                  <option value="ask" selected>Zapytaj mnie i zaproponuj klipy (Zalecane)</option>
+                  <option value="auto">Automatycznie przenieś najstarsze do Kosza</option>
+                </select>
+              </div>
+            </div>
             <div class="label-between">
-              <span class="tiny-label" style="color:var(--text-2);font-size:12px;">Automatyczny limit miejsca na nagrania (najstarsze nieulubione trafią do Kosza):</span>
-              <select id="cfgStorageQuota" class="select-ctrl" style="width:130px;">
-                <option value="0" selected>Bez limitu</option>
-                <option value="20">Maks. 20 GB</option>
-                <option value="50">Maks. 50 GB</option>
-                <option value="100">Maks. 100 GB</option>
-                <option value="200">Maks. 200 GB</option>
-              </select>
+              <span class="tiny-label" id="cfgStorageSummary">Sprawdź stan zajętości dysku przez nagrania</span>
+              <button class="btn-secondary btn-xs" id="btnCheckStorageNow" type="button">Przejrzyj czyszczenie</button>
             </div>
           </div>
         </div>
@@ -996,6 +1068,30 @@
       </div>
       <div class="modal-body">
         <div class="history-list" id="historyList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Storage Quota Cleanup Proposal Modal -->
+  <div class="modal-backdrop hidden" id="storageCleanupModal">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Propozycja zwolnienia miejsca na dysku</h3>
+        <button class="icon-btn-sm" data-close-modal="storageCleanupModal" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="cleanup-summary-bar">
+          <div>
+            <strong id="cleanupUsageHeading">Zajętość: 0 GB / 0 GB</strong>
+            <div class="tiny-label" id="cleanupUsageSub">Odznacz klipy, które chcesz zachować, lub dodaj je gwiazdką do Ulubionych.</div>
+          </div>
+          <span class="mono-val" id="cleanupProjectedLabel">Po czyszczeniu: —</span>
+        </div>
+        <div class="cleanup-list" id="cleanupSuggestionsList"></div>
+        <div class="modal-footer">
+          <button class="btn-secondary" data-close-modal="storageCleanupModal" type="button">Nie teraz</button>
+          <button class="btn-danger" id="btnConfirmStorageCleanup" type="button">Przenieś zaznaczone do Kosza</button>
+        </div>
       </div>
     </div>
   </div>

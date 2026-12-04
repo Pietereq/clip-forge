@@ -1306,3 +1306,207 @@ html, body {
   background: var(--bg-panel);
 }
 .nle-tracks-wrap.is-zoomed .nle-playhead-overlay { min-width: calc(var(--tl-width, 100%) - 180px); }
+
+
+/* ==================== v2.3.0 RESIZABLE NLE, GROUPED MIXER, DUCKING & CLEANUP ==================== */
+.quota-banner {
+  margin: 6px 10px 4px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.quota-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+.est-badge {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--text-1);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+}
+.est-badge.warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+}
+
+/* Hover-Resizable NLE Splitter */
+.nle-resizer {
+  height: 8px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border-top: 1px solid var(--border);
+  position: relative;
+  z-index: 15;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.nle-resizer:hover,
+.nle-resizer.dragging {
+  background: rgba(var(--accent-rgb), 0.18);
+  border-top-color: var(--accent);
+}
+.nle-resizer-grip {
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition: background 0.15s, width 0.15s;
+}
+.nle-resizer:hover .nle-resizer-grip,
+.nle-resizer.dragging .nle-resizer-grip {
+  background: var(--accent);
+  width: 72px;
+}
+
+/* Dynamic Track Height Modes & Per-Track Collapse/Remove */
+.nle-tracks-wrap[data-track-size="compact"] .nle-audio-row { min-height: 36px; height: 36px; }
+.nle-tracks-wrap[data-track-size="tall"] .nle-audio-row { min-height: 76px; height: 76px; }
+.nle-audio-row.collapsed { min-height: 28px !important; height: 28px !important; }
+.nle-audio-row.collapsed .audio-head-controls { display: none; }
+.nle-audio-row.collapsed .waveform-canvas { opacity: 0.45; }
+
+.track-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.track-mini-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-3);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 10px;
+  line-height: 1.1;
+  cursor: pointer;
+}
+.track-mini-btn:hover {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border);
+}
+.track-mini-btn.danger:hover {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+/* Grouped Audio Mixer (Game / Chat / Mic + expandable apps) */
+.nle-group-row {
+  background: rgba(255, 255, 255, 0.025);
+  border-top: 1px solid var(--border);
+}
+.nle-subtrack-row .nle-track-head {
+  padding-left: 20px;
+  background: rgba(0, 0, 0, 0.18);
+  border-left: 2px solid var(--accent);
+}
+.group-expand-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 1px 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.group-expand-btn:hover {
+  color: var(--text-1);
+  border-color: var(--accent);
+}
+
+/* Draggable Split Segment Edge Grips */
+.seg-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+.seg-grip-l { left: -2px; }
+.seg-grip-r { right: -2px; }
+.seg-grip:hover { background: rgba(var(--accent-rgb), 0.55); }
+
+/* Audio Segment Ducking Level Select */
+.mute-pill .duck-select {
+  height: 22px;
+  padding: 0 4px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-1);
+  border: 1px solid var(--border);
+}
+
+/* Storage Cleanup Proposal Modal */
+.cleanup-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.cleanup-list {
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.cleanup-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+.cleanup-thumb {
+  width: 72px;
+  height: 42px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #000;
+  flex-shrink: 0;
+}
+.cleanup-meta {
+  flex: 1;
+  min-width: 0;
+}
+.cleanup-meta strong {
+  display: block;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cleanup-meta span {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.cleanup-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

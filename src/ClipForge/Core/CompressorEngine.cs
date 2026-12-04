@@ -19,6 +19,8 @@ public sealed class MuteSegmentItem
     public double start { get; set; }
     public double end { get; set; }
     public int? track { get; set; }
+    /// <summary>0.0 = full mute (0%), 0.25 = duck to 25%, etc.</summary>
+    public double volume { get; set; } = 0.0;
 }
 
 public sealed class KeepSegmentItem
@@ -234,12 +236,13 @@ public static class CompressorEngine
         if (muteAll || trackCount <= 0) return (null, new(), new());
 
         var byIdx = trackMix.ToDictionary(t => t.index, t => t);
-        var normMutes = new List<(double s, double e, int? tr)>();
+        var normMutes = new List<(double s, double e, int? tr, double v)>();
         foreach (var seg in muteSegments)
         {
             double s = Math.Max(0.0, seg.start - trimStart);
             double e = Math.Min(outDur * speed, seg.end - trimStart);
-            if (e - s >= 0.05) normMutes.Add((Math.Round(s, 3), Math.Round(e, 3), seg.track));
+            double sv = Math.Clamp(seg.volume, 0.0, 1.0);
+            if (e - s >= 0.05 && sv < 0.99) normMutes.Add((Math.Round(s, 3), Math.Round(e, 3), seg.track, sv));
         }
 
         string atempo = BuildAtempoChain(speed);
@@ -275,10 +278,10 @@ public static class CompressorEngine
             if (Math.Abs(vol - 1.0) > 0.005)
                 ops.Add($"volume={vol.ToString("0.000", CultureInfo.InvariantCulture)}");
 
-            foreach (var (ms, me, mtr) in normMutes)
+            foreach (var (ms, me, mtr, mv) in normMutes)
             {
                 if (!mtr.HasValue || mtr.Value == i)
-                    ops.Add($"volume=enable='between(t,{ms.ToString("0.000", CultureInfo.InvariantCulture)},{me.ToString("0.000", CultureInfo.InvariantCulture)})':volume=0");
+                    ops.Add($"volume=enable='between(t,{ms.ToString("0.000", CultureInfo.InvariantCulture)},{me.ToString("0.000", CultureInfo.InvariantCulture)})':volume={mv.ToString("0.000", CultureInfo.InvariantCulture)}");
             }
 
             if (!string.IsNullOrEmpty(atempo)) ops.Add(atempo);
@@ -358,7 +361,7 @@ public static class CompressorEngine
 
         bool isMultiSeg = segments.Count > 1;
         var (ok, err) = isMultiSeg
-            ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, $"Kodowanie ({encLabel})...")
+            ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, $"Kodowanie ({encLabel})...")
             : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, $"Kodowanie ({encLabel})...");
 
         if (!ok && plan.encoder.EndsWith("_nvenc"))
@@ -366,7 +369,7 @@ public static class CompressorEngine
             plan.encoder = "libx264";
             onProgress?.Invoke(5, "Przełączam na CPU x264...");
             (ok, err) = isMultiSeg
-                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, "Kodowanie (CPU x264)...")
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, "Kodowanie (CPU x264)...")
                 : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Kodowanie (CPU x264)...");
         }
 
@@ -381,7 +384,7 @@ public static class CompressorEngine
             int adjKbps = Math.Max((int)(plan.video_kbps * ratio), 140);
             onProgress?.Invoke(50, $"Dopasowywanie rozmiaru ({adjKbps} kbps) pod limit {targetMb:0.#} MB...");
             var (ok2, err2) = isMultiSeg
-                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, adjKbps, crop, trackCount, trackMix, muteAudio, spd, audioFadeSec, onProgress, "Korekta pod limit Discorda...")
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, "Korekta pod limit Discorda...")
                 : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Korekta pod limit Discorda...");
             if (!ok2) throw new InvalidOperationException("Błąd korekty rozmiaru: " + err2.Trim());
             actualSize = new FileInfo(outPath).Length;
@@ -458,17 +461,18 @@ public static class CompressorEngine
 
     private static (bool Ok, string Err) RunMultiSegmentPass(
         string inputPath, string outputPath, List<KeepSegmentItem> segments, double outDur, CompressionPlan plan, int videoKbps,
-        (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix,
+        (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
         bool muteAudio, double speed, double audioFadeSec, Action<double, string>? onProgress, string stage)
     {
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath };
         var fc = new List<string>();
         bool hasA = !muteAudio && trackCount > 0 && plan.audio_kbps > 0 && plan.output_format != "gif";
 
-        // Mix audio tracks first across whole input, then trim each kept segment
+        // Mix audio tracks + segment ducking/mutes first across whole input, then trim each kept segment
         if (hasA)
         {
-            var (audioFc, audioMaps, _) = BuildAudioFilter(trackCount, trackMix, new(), 0, outDur, false, 1.0, 0, false);
+            double maxEnd = segments.Max(s => s.end) + 2.0;
+            var (audioFc, audioMaps, _) = BuildAudioFilter(trackCount, trackMix, muteSegments, 0, maxEnd, false, 1.0, 0, false);
             if (audioFc != null && audioMaps.Count > 0)
             {
                 fc.Add(audioFc.Replace("[aout]", "[amix_all]"));
@@ -568,12 +572,12 @@ public static class CompressorEngine
         if (plan.output_format == "mp4") args.AddRange(new[] { "-movflags", "+faststart" });
     }
 
-    /// <summary>Ultra-fast stream-copy lossless trim (~0.2s, zero quality loss) + optional move original to Recycle Bin.</summary>
+    /// <summary>Ultra-fast stream-copy lossless trim (~0.2-0.5s, zero quality loss), supporting multi-segment Split cuts + optional move original to Recycle Bin.</summary>
     public static (string OutputPath, string Filename, long SizeBytes, double ElapsedSec) LosslessTrim(
-        string inputPath, double start, double end, bool deleteOriginal)
+        string inputPath, double start, double end, bool deleteOriginal, List<KeepSegmentItem>? keepSegments = null)
     {
         var sw = Stopwatch.StartNew();
-        double dur = Math.Max(end - start, 0.5);
+        var segments = NormalizeKeepSegments(keepSegments, start, end);
         string dir = Path.GetDirectoryName(inputPath) ?? AppPaths.RecordingsDir;
         string ext = Path.GetExtension(inputPath);
         if (string.IsNullOrEmpty(ext)) ext = ".mp4";
@@ -581,29 +585,80 @@ public static class CompressorEngine
         string outName = $"{stem}_trim_{DateTime.Now:HHmmss}{ext}";
         string outPath = Path.Combine(dir, outName);
 
-        var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+        if (segments.Count == 1)
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true
-        };
-        var args = new List<string>
-        {
-            "-hide_banner", "-loglevel", "error", "-y",
-            "-ss", Math.Max(start, 0).ToString("0.000", CultureInfo.InvariantCulture),
-            "-i", inputPath,
-            "-t", dur.ToString("0.000", CultureInfo.InvariantCulture),
-            "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"
-        };
-        if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) args.AddRange(new[] { "-movflags", "+faststart" });
-        args.Add(outPath);
-        foreach (var a in args) psi.ArgumentList.Add(a);
+            double dur = Math.Max(segments[0].end - segments[0].start, 0.5);
+            var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true
+            };
+            var args = new List<string>
+            {
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", Math.Max(segments[0].start, 0).ToString("0.000", CultureInfo.InvariantCulture),
+                "-i", inputPath,
+                "-t", dur.ToString("0.000", CultureInfo.InvariantCulture),
+                "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"
+            };
+            if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) args.AddRange(new[] { "-movflags", "+faststart" });
+            args.Add(outPath);
+            foreach (var a in args) psi.ArgumentList.Add(a);
 
-        using var p = Process.Start(psi)!;
-        string err = p.StandardError.ReadToEnd();
-        p.WaitForExit(30_000);
-        if (p.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 4096)
-            throw new InvalidOperationException("Bezstratne przycinanie nie powiodło się: " + err.Trim());
+            using var p = Process.Start(psi)!;
+            string err = p.StandardError.ReadToEnd();
+            p.WaitForExit(30_000);
+            if (p.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 4096)
+                throw new InvalidOperationException("Bezstratne przycinanie nie powiodło się: " + err.Trim());
+        }
+        else
+        {
+            // Multi-segment lossless cut & concat (-c copy per segment, then concat -c copy)
+            string tmpDir = Path.Combine(AppPaths.BufferDir, $"ll_{Guid.NewGuid().ToString("N")[..6]}");
+            Directory.CreateDirectory(tmpDir);
+            var parts = new List<string>();
+            try
+            {
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    double dur = Math.Max(segments[i].end - segments[i].start, 0.25);
+                    string partPath = Path.Combine(tmpDir, $"part_{i:00}{ext}");
+                    var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+                    foreach (var a in new[]
+                    {
+                        "-hide_banner", "-loglevel", "error", "-y",
+                        "-ss", Math.Max(segments[i].start, 0).ToString("0.000", CultureInfo.InvariantCulture),
+                        "-i", inputPath,
+                        "-t", dur.ToString("0.000", CultureInfo.InvariantCulture),
+                        "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", partPath
+                    }) psi.ArgumentList.Add(a);
+                    using var p = Process.Start(psi)!;
+                    string err = p.StandardError.ReadToEnd();
+                    p.WaitForExit(30_000);
+                    if (p.ExitCode != 0 || !File.Exists(partPath))
+                        throw new InvalidOperationException("Błąd cięcia segmentu: " + err.Trim());
+                    parts.Add(partPath);
+                }
+
+                string listFile = Path.Combine(tmpDir, "list.txt");
+                File.WriteAllLines(listFile, parts.Select(s => $"file '{s.Replace("'", "'\\''")}'"));
+                var cpsi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+                var cargs = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", listFile, "-map", "0", "-c", "copy" };
+                if (ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) cargs.AddRange(new[] { "-movflags", "+faststart" });
+                cargs.Add(outPath);
+                foreach (var a in cargs) cpsi.ArgumentList.Add(a);
+                using var cp = Process.Start(cpsi)!;
+                string cerr = cp.StandardError.ReadToEnd();
+                cp.WaitForExit(30_000);
+                if (cp.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 4096)
+                    throw new InvalidOperationException("Błąd bezstratnego sklejania segmentów: " + cerr.Trim());
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, true); } catch { }
+            }
+        }
 
         if (deleteOriginal) Win32Helpers.MoveToRecycleBin(inputPath);
 

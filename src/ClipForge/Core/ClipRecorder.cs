@@ -25,7 +25,7 @@ public sealed class ClipRecorder : IDisposable
 
     // Matroska Cluster EBML Element ID: 0x1F 0x43 0xB6 0x75
     private static readonly byte[] ClusterId = { 0x1F, 0x43, 0xB6, 0x75 };
-    private const long MaxRamBufferBytes = 1_500_000_000L; // 1.5 GB safety ceiling
+    private const long MaxRamBufferBytes = 1_600_000_000L; // 1.6 GB hard ceiling
 
     private readonly object _lock = new();
     private readonly object _ramLock = new();
@@ -36,18 +36,22 @@ public sealed class ClipRecorder : IDisposable
     private string _mode = "idle"; // "idle" | "replay" | "recording"
     private DateTimeOffset _startedAt;
     private RecorderConfig _activeSettings = new();
+    private bool _effectiveRamBuffer = true;
     private List<AudioAppItem>? _activeManualApps;
     private List<string> _activeTracks = new();
     private HashSet<string> _activeAudioProcs = new(StringComparer.OrdinalIgnoreCase);
     private string _lastError = "";
     private string? _lastSavedPath;
     private string _detectedGame = "";
+    private string _lastRefreshedGame = "";
     private bool _pausedByDrm;
     private string _pauseReason = "";
     private string? _resumeModeAfterDrm;
+    private DateTimeOffset? _drmFirstSeenUtc;
     private bool _startedByAutoGame;
     private DateTimeOffset _lastGameSeenAt = DateTimeOffset.MinValue;
     private DateTimeOffset _lastAudioCheckAt = DateTimeOffset.MinValue;
+    private readonly Queue<DateTimeOffset> _recoveryTimestamps = new();
     private bool _intentionalStop;
 
     private Process? _ffmpegProc;
@@ -57,10 +61,11 @@ public sealed class ClipRecorder : IDisposable
     private CancellationTokenSource? _prunerCts;
     private CancellationTokenSource? _supervisorCts;
 
-    // In-memory Matroska Cluster Ring Buffer (0 SSD writes!)
+    // Zero-GC Matroska Cluster Ring Buffer (reusable pending array; copies only on Cluster boundary or Save!)
     private byte[]? _mkvHeader;
     private readonly List<(DateTimeOffset Ts, byte[] Data)> _ramClusters = new();
-    private MemoryStream _currentCluster = new();
+    private byte[] _pendingBuf = new byte[512 * 1024];
+    private int _pendingLen;
     private long _ramTotalBytes;
 
     // Live session markers (wall-clock UTC timestamps)
@@ -74,6 +79,23 @@ public sealed class ClipRecorder : IDisposable
         StartSupervisor();
     }
 
+    public static double EstimateBufferMb(RecorderConfig s)
+    {
+        var q = QualityPresets.TryGetValue(s.Quality ?? "very_high", out var qp) ? qp : QualityPresets["very_high"];
+        // Video + ~512 kbps multi-track audio overhead
+        double mb = ((q.BitrateKbps + 512.0) * Math.Max(10, s.BufferSeconds)) / 8192.0;
+        return Math.Round(mb, 0);
+    }
+
+    public static bool ResolveEffectiveRamMode(RecorderConfig s)
+    {
+        string mode = (s.BufferStorageMode ?? (s.RamBuffer ? "auto" : "disk")).ToLowerInvariant();
+        if (mode == "disk") return false;
+        if (mode == "ram") return true;
+        int limitMb = Math.Clamp(s.RamBufferLimitMb > 0 ? s.RamBufferLimitMb : 512, 128, 2048);
+        return EstimateBufferMb(s) <= limitMb;
+    }
+
     public object Status()
     {
         lock (_lock)
@@ -83,11 +105,11 @@ public sealed class ClipRecorder : IDisposable
             double ramMb = 0;
             if (_mode == "replay")
             {
-                if (_activeSettings.RamBuffer)
+                if (_effectiveRamBuffer)
                 {
                     lock (_ramLock)
                     {
-                        ramMb = Math.Round((_ramTotalBytes + _currentCluster.Length) / (1024.0 * 1024.0), 1);
+                        ramMb = Math.Round((_ramTotalBytes + _pendingLen) / (1024.0 * 1024.0), 1);
                         if (_ramClusters.Count > 0)
                             buffered = Math.Min((int)Math.Round((DateTimeOffset.UtcNow - _ramClusters[0].Ts).TotalSeconds), _activeSettings.BufferSeconds);
                     }
@@ -104,8 +126,9 @@ public sealed class ClipRecorder : IDisposable
                 mode = _mode,
                 elapsed_sec = elapsed,
                 buffered_sec = buffered,
-                ram_buffer = _activeSettings.RamBuffer,
+                ram_buffer = _effectiveRamBuffer,
                 ram_mb = ramMb,
+                estimated_mb = EstimateBufferMb(_activeSettings),
                 tracks = _activeTracks.ToList(),
                 settings = _activeSettings,
                 last_error = _lastError,
@@ -163,45 +186,81 @@ public sealed class ClipRecorder : IDisposable
 
         // 1. Detect active game name
         string? game = Win32Helpers.DetectActiveGameName(fg, _catalog, out bool isGame);
+        bool gameChanged = false;
         if (isGame && !string.IsNullOrWhiteSpace(game))
         {
             _lastGameSeenAt = DateTimeOffset.UtcNow;
             if (!string.Equals(_detectedGame, game, StringComparison.OrdinalIgnoreCase))
             {
                 _detectedGame = game;
+                gameChanged = true;
                 if (_mode != "idle") EmitState();
             }
         }
 
-        // 2. DRM / Netflix / Privacy Auto-Pause (user-toggleable in Settings!)
+        // 2. DRM / Netflix / Privacy Auto-Pause with 5-SECOND GRACE PERIOD!
+        // Quick 1-2s click on Netflix on Monitor 2 will NEVER kill your game buffer.
         if (recCfg.PauseOnDrmPrivacy)
         {
-            bool isDrm = Win32Helpers.IsDrmOrPrivateWindow(fg, out string reason);
+            bool isDrm = Win32Helpers.IsDrmOrPrivateWindow(fg, out string reason, recCfg.DrmCustomKeywords, recCfg.DrmExcludedKeywords);
             if (isDrm)
             {
-                bool shouldPause = false;
-                lock (_lock)
+                _drmFirstSeenUtc ??= DateTimeOffset.UtcNow;
+                if ((DateTimeOffset.UtcNow - _drmFirstSeenUtc.Value).TotalSeconds >= 5.0)
                 {
-                    if (_mode != "idle" && !_pausedByDrm)
+                    bool shouldPause = false;
+                    lock (_lock)
                     {
-                        _resumeModeAfterDrm = _mode;
-                        _pausedByDrm = true;
-                        _pauseReason = $"Pauza prywatności / DRM ({reason})";
-                        shouldPause = true;
+                        if (_mode != "idle" && !_pausedByDrm)
+                        {
+                            _resumeModeAfterDrm = _mode;
+                            _pausedByDrm = true;
+                            _pauseReason = $"Pauza prywatności / DRM ({reason})";
+                            shouldPause = true;
+                        }
+                    }
+                    if (shouldPause)
+                    {
+                        StopInternal(clearDrmState: false);
+                        EmitState();
+                        return;
                     }
                 }
-                if (shouldPause)
+            }
+            else
+            {
+                _drmFirstSeenUtc = null;
+                if (_pausedByDrm)
                 {
-                    StopInternal(clearDrmState: false);
+                    string? resumeMode = null;
+                    RecorderConfig? resumeCfg = null;
+                    List<AudioAppItem>? resumeApps = null;
+                    lock (_lock)
+                    {
+                        resumeMode = _resumeModeAfterDrm;
+                        resumeCfg = _activeSettings;
+                        resumeApps = _activeManualApps;
+                        _pausedByDrm = false;
+                        _pauseReason = "";
+                        _resumeModeAfterDrm = null;
+                    }
+                    if (!string.IsNullOrEmpty(resumeMode) && resumeCfg != null)
+                    {
+                        try { Start(resumeMode, resumeCfg, resumeApps); } catch { }
+                        return;
+                    }
                     EmitState();
-                    return;
                 }
             }
-            else if (_pausedByDrm)
+        }
+        else
+        {
+            _drmFirstSeenUtc = null;
+            if (_pausedByDrm)
             {
-                string? resumeMode = null;
-                RecorderConfig? resumeCfg = null;
-                List<AudioAppItem>? resumeApps = null;
+                string? resumeMode;
+                RecorderConfig resumeCfg;
+                List<AudioAppItem>? resumeApps;
                 lock (_lock)
                 {
                     resumeMode = _resumeModeAfterDrm;
@@ -211,34 +270,12 @@ public sealed class ClipRecorder : IDisposable
                     _pauseReason = "";
                     _resumeModeAfterDrm = null;
                 }
-                if (!string.IsNullOrEmpty(resumeMode) && resumeCfg != null)
+                if (!string.IsNullOrEmpty(resumeMode))
                 {
                     try { Start(resumeMode, resumeCfg, resumeApps); } catch { }
-                    return;
                 }
                 EmitState();
             }
-        }
-        else if (_pausedByDrm)
-        {
-            // User turned OFF privacy pause while paused -> resume immediately
-            string? resumeMode;
-            RecorderConfig resumeCfg;
-            List<AudioAppItem>? resumeApps;
-            lock (_lock)
-            {
-                resumeMode = _resumeModeAfterDrm;
-                resumeCfg = _activeSettings;
-                resumeApps = _activeManualApps;
-                _pausedByDrm = false;
-                _pauseReason = "";
-                _resumeModeAfterDrm = null;
-            }
-            if (!string.IsNullOrEmpty(resumeMode))
-            {
-                try { Start(resumeMode, resumeCfg, resumeApps); } catch { }
-            }
-            EmitState();
         }
 
         // 3. Auto-Record Games Only mode
@@ -259,15 +296,19 @@ public sealed class ClipRecorder : IDisposable
             }
         }
 
-        // 4. Dynamic Audio App Refresh (catches newly launched game / Discord while Replay is already running!)
+        // 4. Safe Dynamic Audio Refresh: ONLY refresh when a NEW game launches (or in first 8s after boot)
+        // Never wipe a hot 60-second Replay buffer mid-match because Chrome or Spotify made a sound!
         if (_mode == "replay" && !_pausedByDrm && recCfg.AutoCaptureAllApps && recCfg.DynamicAudioRefresh)
         {
-            if ((DateTimeOffset.UtcNow - _lastAudioCheckAt).TotalSeconds >= 5 &&
-                (DateTimeOffset.UtcNow - _startedAt).TotalSeconds >= 6)
+            bool shouldCheck = gameChanged ||
+                (!string.IsNullOrEmpty(_detectedGame) && !string.Equals(_detectedGame, _lastRefreshedGame, StringComparison.OrdinalIgnoreCase)
+                 && (DateTimeOffset.UtcNow - _lastAudioCheckAt).TotalSeconds >= 6);
+
+            if (shouldCheck)
             {
                 _lastAudioCheckAt = DateTimeOffset.UtcNow;
                 var currentApps = WasapiEngine.ListAudioApps(excludeSystemNoise: true).Take(6).ToList();
-                bool hasNewApp = false;
+                bool hasNewGameAudio = false;
                 lock (_lock)
                 {
                     foreach (var a in currentApps)
@@ -275,21 +316,26 @@ public sealed class ClipRecorder : IDisposable
                         string key = $"{a.process}:{a.pid}";
                         if (!_activeAudioProcs.Contains(key) && _activeAudioProcs.Count < 6)
                         {
-                            hasNewApp = true;
+                            hasNewGameAudio = true;
                             break;
                         }
                     }
                 }
-                if (hasNewApp)
+                if (hasNewGameAudio)
                 {
-                    // Refresh capture cleanly to add the new app's isolated audio track
-                    try { Start("replay", _activeSettings, _activeManualApps, preserveRamBuffer: false); } catch { }
+                    _lastRefreshedGame = _detectedGame;
+                    try { Start("replay", _activeSettings, _activeManualApps); } catch { }
                 }
             }
         }
     }
 
-    public object Start(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps = null, bool preserveRamBuffer = false)
+    public object Start(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps = null)
+    {
+        return StartWithFallback(mode, settings, manualSelectedApps, forceGdiFallback: false);
+    }
+
+    private object StartWithFallback(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps, bool forceGdiFallback)
     {
         lock (_lock)
         {
@@ -302,27 +348,25 @@ public sealed class ClipRecorder : IDisposable
             _lastError = "";
             _activeSettings = settings;
             _activeManualApps = manualSelectedApps;
+            _effectiveRamBuffer = mode == "replay" && ResolveEffectiveRamMode(settings);
             _activeTracks = new List<string>();
             _activeAudioProcs.Clear();
             _audioSessions.Clear();
             _markers.Clear();
+            _lastRefreshedGame = _detectedGame;
 
-            if (!preserveRamBuffer)
+            lock (_ramLock)
             {
-                lock (_ramLock)
-                {
-                    _mkvHeader = null;
-                    _ramClusters.Clear();
-                    _currentCluster.Dispose();
-                    _currentCluster = new MemoryStream();
-                    _ramTotalBytes = 0;
-                }
+                _mkvHeader = null;
+                _ramClusters.Clear();
+                _pendingLen = 0;
+                _ramTotalBytes = 0;
             }
 
             string jobTag = Guid.NewGuid().ToString("N")[..8];
             var audioInputs = new List<(string PipePath, string Label)>();
 
-            // 1. AUTO-CAPTURE ALL ACTIVE AUDIO APPS or Manual Selected Apps
+            // 1. AUTO-CAPTURE ALL ACTIVE AUDIO APPS (cleanly filtered!) or Manual Selected Apps
             var targetApps = new List<AudioAppItem>();
             if (settings.AutoCaptureAllApps)
                 targetApps = WasapiEngine.ListAudioApps(excludeSystemNoise: true).Take(6).ToList();
@@ -373,7 +417,7 @@ public sealed class ClipRecorder : IDisposable
             _activeTracks = audioInputs.Select(a => a.Label).ToList();
 
             var cfg = ConfigStore.Load();
-            var (vidArgs, vf) = BuildVideoInput(settings);
+            var (vidArgs, vf) = BuildVideoInput(settings, forceGdiFallback);
             var q = QualityPresets.TryGetValue(settings.Quality, out var qp) ? qp : QualityPresets["very_high"];
             int fps = settings.Fps is 30 or 60 or 120 ? settings.Fps : 60;
             bool useNvenc = cfg.PreferNvenc && MediaEngine.IsNvencAvailable();
@@ -427,7 +471,7 @@ public sealed class ClipRecorder : IDisposable
             }
 
             Directory.CreateDirectory(cfg.RecordingsDir);
-            bool useRamPipe = mode == "replay" && settings.RamBuffer;
+            bool useRamPipe = _effectiveRamBuffer;
 
             if (useRamPipe)
             {
@@ -437,7 +481,10 @@ public sealed class ClipRecorder : IDisposable
             }
             else if (mode == "replay")
             {
-                string sessDir = Path.Combine(AppPaths.BufferDir, $"sess_{jobTag}");
+                string baseBuf = !string.IsNullOrWhiteSpace(settings.DiskBufferDir) && Directory.Exists(settings.DiskBufferDir)
+                    ? settings.DiskBufferDir
+                    : AppPaths.BufferDir;
+                string sessDir = Path.Combine(baseBuf, $"sess_{jobTag}");
                 Directory.CreateDirectory(sessDir);
                 _sessionBufferDir = sessDir;
                 _directOutputPath = null;
@@ -464,11 +511,16 @@ public sealed class ClipRecorder : IDisposable
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Nie udało się uruchomić FFmpeg");
-            Thread.Sleep(650);
+            Thread.Sleep(750);
             if (proc.HasExited)
             {
                 string err = proc.StandardError.ReadToEnd();
                 CleanupAudio();
+                // Automatic fallback from ddagrab to gdigrab if Desktop Duplication fails (e.g. headless/driver/HDR mismatch)
+                if (!forceGdiFallback && settings.CaptureMode == "monitor")
+                {
+                    return StartWithFallback(mode, settings, manualSelectedApps, forceGdiFallback: true);
+                }
                 _lastError = err.Trim();
                 _mode = "idle";
                 EmitState();
@@ -480,8 +532,8 @@ public sealed class ClipRecorder : IDisposable
             _startedAt = DateTimeOffset.UtcNow;
             _lastAudioCheckAt = DateTimeOffset.UtcNow;
 
-            // Monitor stderr & unexpected exit alert
-            Task.Run(() =>
+            // Monitor stderr & AUTO-RECOVERY on Alt-Tab / 4:3 stretched DXGI resolution change!
+            Task.Run(async () =>
             {
                 string lastLine = "";
                 try
@@ -491,14 +543,42 @@ public sealed class ClipRecorder : IDisposable
                 }
                 catch { }
                 try { proc.WaitForExit(); } catch { }
+
                 if (!_intentionalStop && !_pausedByDrm && ReferenceEquals(_ffmpegProc, proc))
                 {
+                    string prevMode = _mode;
+                    RecorderConfig prevSettings = _activeSettings;
+                    List<AudioAppItem>? prevApps = _activeManualApps;
+
+                    bool canRecover = false;
                     lock (_lock)
                     {
-                        _lastError = string.IsNullOrWhiteSpace(lastLine) ? "Nagrywanie zakończyło się nieoczekiwanie" : lastLine;
                         _mode = "idle";
                         CleanupAudio();
+                        var now = DateTimeOffset.UtcNow;
+                        while (_recoveryTimestamps.Count > 0 && (now - _recoveryTimestamps.Peek()).TotalSeconds > 60)
+                            _recoveryTimestamps.Dequeue();
+                        if (prevMode == "replay" && _recoveryTimestamps.Count < 3)
+                        {
+                            _recoveryTimestamps.Enqueue(now);
+                            canRecover = true;
+                        }
+                        else
+                        {
+                            _lastError = string.IsNullOrWhiteSpace(lastLine) ? "Nagrywanie zakończyło się nieoczekiwanie" : lastLine;
+                        }
                     }
+
+                    if (canRecover)
+                    {
+                        // Wait 1.5s for Alt-Tab / resolution change to settle, then transparently restart Replay!
+                        await Task.Delay(1500);
+                        if (!_intentionalStop && !_pausedByDrm)
+                        {
+                            try { Start("replay", prevSettings, prevApps); return; } catch { }
+                        }
+                    }
+
                     Win32Helpers.PlayErrorAlertSound();
                     EmitState();
                 }
@@ -539,43 +619,51 @@ public sealed class ClipRecorder : IDisposable
         }
     }
 
+    /// <summary>Zero-GC-pressure Matroska cluster reader: reuses one array and only allocates completed clusters every ~2s.</summary>
     private void ReadRamMatroskaLoop(Stream stdout, int keepSeconds, CancellationToken token)
     {
-        byte[] buf = new byte[65536];
-        var pending = new List<byte>(131072);
+        byte[] readChunk = new byte[65536];
         bool headerFound = false;
 
         try
         {
             while (!token.IsCancellationRequested)
             {
-                int n = stdout.Read(buf, 0, buf.Length);
+                int n = stdout.Read(readChunk, 0, readChunk.Length);
                 if (n <= 0) break;
 
-                for (int i = 0; i < n; i++) pending.Add(buf[i]);
-
-                while (true)
+                lock (_ramLock)
                 {
-                    int searchFrom = headerFound ? 4 : 0;
-                    int idx = FindPattern(pending, ClusterId, searchFrom);
-                    if (idx < 0) break;
-
-                    if (!headerFound)
+                    if (_pendingLen + n > _pendingBuf.Length)
                     {
-                        byte[] hdr = pending.GetRange(0, idx).ToArray();
-                        lock (_ramLock) { _mkvHeader = hdr; }
-                        pending.RemoveRange(0, idx);
-                        headerFound = true;
+                        int newCap = Math.Max(_pendingBuf.Length * 2, _pendingLen + n + 65536);
+                        Array.Resize(ref _pendingBuf, newCap);
                     }
-                    else
+                    Buffer.BlockCopy(readChunk, 0, _pendingBuf, _pendingLen, n);
+                    _pendingLen += n;
+
+                    while (true)
                     {
-                        byte[] cluster = pending.GetRange(0, idx).ToArray();
-                        pending.RemoveRange(0, idx);
-                        var now = DateTimeOffset.UtcNow;
-                        lock (_ramLock)
+                        int searchFrom = headerFound ? 4 : 0;
+                        int idx = FindPattern(_pendingBuf, _pendingLen, ClusterId, searchFrom);
+                        if (idx < 0) break;
+
+                        byte[] slice = new byte[idx];
+                        Buffer.BlockCopy(_pendingBuf, 0, slice, 0, idx);
+                        int rem = _pendingLen - idx;
+                        if (rem > 0) Buffer.BlockCopy(_pendingBuf, idx, _pendingBuf, 0, rem);
+                        _pendingLen = rem;
+
+                        if (!headerFound)
                         {
-                            _ramClusters.Add((now, cluster));
-                            _ramTotalBytes += cluster.Length;
+                            _mkvHeader = slice;
+                            headerFound = true;
+                        }
+                        else
+                        {
+                            var now = DateTimeOffset.UtcNow;
+                            _ramClusters.Add((now, slice));
+                            _ramTotalBytes += slice.Length;
                             var cutoff = now.AddSeconds(-keepSeconds);
                             while (_ramClusters.Count > 2 && (_ramClusters[0].Ts < cutoff || _ramTotalBytes > MaxRamBufferBytes))
                             {
@@ -585,25 +673,14 @@ public sealed class ClipRecorder : IDisposable
                         }
                     }
                 }
-
-                // Keep live tail bytes updated so SaveReplayClip NEVER loses the last 0-2 seconds!
-                if (headerFound && pending.Count > 0)
-                {
-                    lock (_ramLock)
-                    {
-                        _currentCluster.SetLength(0);
-                        var arr = pending.ToArray();
-                        _currentCluster.Write(arr, 0, arr.Length);
-                    }
-                }
             }
         }
         catch { }
     }
 
-    private static int FindPattern(List<byte> data, byte[] pattern, int startIndex)
+    private static int FindPattern(byte[] data, int len, byte[] pattern, int startIndex)
     {
-        int limit = data.Count - pattern.Length;
+        int limit = len - pattern.Length;
         for (int i = startIndex; i <= limit; i++)
         {
             if (data[i] == pattern[0] && data[i + 1] == pattern[1] &&
@@ -648,11 +725,11 @@ public sealed class ClipRecorder : IDisposable
             var now = DateTimeOffset.UtcNow;
             DateTimeOffset clipOrigin;
 
-            if (_activeSettings.RamBuffer)
+            if (_effectiveRamBuffer)
             {
                 byte[]? header;
                 List<byte[]> chunks;
-                byte[] tail;
+                byte[]? tail = null;
                 lock (_ramLock)
                 {
                     header = _mkvHeader;
@@ -662,10 +739,14 @@ public sealed class ClipRecorder : IDisposable
                         matching = _ramClusters.TakeLast(1).ToList();
                     clipOrigin = matching.Count > 0 ? matching[0].Ts : _startedAt;
                     chunks = matching.Select(c => c.Data).ToList();
-                    tail = _currentCluster.ToArray();
+                    if (_pendingLen > 16)
+                    {
+                        tail = new byte[_pendingLen];
+                        Buffer.BlockCopy(_pendingBuf, 0, tail, 0, _pendingLen);
+                    }
                 }
 
-                if (header == null || (chunks.Count == 0 && tail.Length == 0))
+                if (header == null || (chunks.Count == 0 && tail == null))
                     throw new InvalidOperationException("Bufor RAM zbiera pierwsze sekundy nagrania — spróbuj za chwilę");
 
                 string rawTemp = Path.Combine(AppPaths.BufferDir, $"ram_{Guid.NewGuid().ToString("N")[..8]}.mkv");
@@ -676,10 +757,9 @@ public sealed class ClipRecorder : IDisposable
                     {
                         fs.Write(header, 0, header.Length);
                         foreach (var c in chunks) fs.Write(c, 0, c.Length);
-                        if (tail.Length > 16) fs.Write(tail, 0, tail.Length);
+                        if (tail != null) fs.Write(tail, 0, tail.Length);
                     }
 
-                    // Fast stream-copy remux so timestamps & duration metadata are 100% clean
                     var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
                     {
                         UseShellExecute = false,
@@ -709,7 +789,6 @@ public sealed class ClipRecorder : IDisposable
                 if (segs.Length == 0)
                     throw new InvalidOperationException("Bufor zbiera pierwsze sekundy nagrania — spróbuj za chwilę");
 
-                // Include completed segments + safe snapshot copy of the currently writing segment (never lose last 0-2s!)
                 var completed = segs.Length > 1 ? segs[..^1].ToList() : new List<string>();
                 string? tempTail = null;
                 if (segs.Length >= 1)
@@ -760,7 +839,6 @@ public sealed class ClipRecorder : IDisposable
                 }
             }
 
-            // Compute relative marker timestamps inside this saved clip
             var relMarkers = _markers
                 .Where(m => m >= clipOrigin && m <= now)
                 .Select(m => Math.Round((m - clipOrigin).TotalSeconds, 2))
@@ -825,13 +903,14 @@ public sealed class ClipRecorder : IDisposable
             _pausedByDrm = false;
             _pauseReason = "";
             _resumeModeAfterDrm = null;
+            _drmFirstSeenUtc = null;
         }
 
         lock (_ramLock)
         {
             _mkvHeader = null;
             _ramClusters.Clear();
-            _currentCluster.SetLength(0);
+            _pendingLen = 0;
             _ramTotalBytes = 0;
         }
 
@@ -850,7 +929,7 @@ public sealed class ClipRecorder : IDisposable
         return Status();
     }
 
-    private (List<string> Args, string Vf) BuildVideoInput(RecorderConfig s)
+    private (List<string> Args, string Vf) BuildVideoInput(RecorderConfig s, bool forceGdiFallback)
     {
         int fps = s.Fps is 30 or 60 or 120 ? s.Fps : 60;
         int? targetH = ResolutionHeights.TryGetValue(s.Resolution, out var rh) ? rh : 1080;
@@ -864,7 +943,7 @@ public sealed class ClipRecorder : IDisposable
             return (args, string.Join(",", vfs));
         }
 
-        if (s.CaptureMode == "all_screens")
+        if (s.CaptureMode == "all_screens" || forceGdiFallback)
         {
             var args = new List<string> { "-f", "gdigrab", "-framerate", fps.ToString(), "-draw_mouse", "1", "-i", "desktop" };
             var vfs = new List<string>();
@@ -873,7 +952,7 @@ public sealed class ClipRecorder : IDisposable
             return (args, string.Join(",", vfs));
         }
 
-        // Single monitor via GPU DXGI Desktop Duplication (ddagrab)
+        // Single monitor via GPU DXGI Desktop Duplication (ddagrab) — proven rock-solid pixel pipeline!
         int idx = Math.Max(0, s.MonitorIndex);
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (idx >= screens.Length) idx = 0;
@@ -902,17 +981,12 @@ public sealed class ClipRecorder : IDisposable
         {
             "-filter_complex_threads", "2",
             "-f", "lavfi",
-            "-i", $"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse=1:allow_fallback=1"
+            "-i", $"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
         };
-        var ddaVf = new List<string>();
-        // GPU D3D11 scaling before download reduces PCIe bandwidth dramatically on 1440p/4K monitors!
+        var ddaVf = new List<string> { "hwdownload,format=bgra" };
         if (targetH.HasValue && mon.Height > targetH.Value)
-        {
-            int scaledW = (int)Math.Round(mon.Width * (targetH.Value / (double)mon.Height));
-            scaledW = Math.Max(2, scaledW - (scaledW % 2));
-            ddaVf.Add($"scale_d3d11=width={scaledW}:height={targetH.Value}");
-        }
-        ddaVf.Add("hwdownload,format=bgra,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+            ddaVf.Add($"scale=-2:{targetH.Value}:flags=fast_bilinear");
+        ddaVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
         return (ddaArgs, string.Join(",", ddaVf));
     }
 

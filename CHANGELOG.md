@@ -1,5 +1,24 @@
 # Changelog — Clip Forge
 
+## v2.3.0 (2026-12-04) — Recording Stability, Grouped Mixer, Ducking & Interactive Storage Cleanup
+
+### Naprawy krytyczne i stabilność nagrywania
+- **Naprawiono błąd startu nagrywania (`Parsed_scale_d3d11_0: Unsupported pixel format`)**: Zastąpiono problematyczny `scale_d3d11` stabilnym potokiem `ddagrab (output_fmt=8bit) → hwdownload → scale → NVENC` oraz dodano automatyczny fallback na `gdigrab` w razie błędu DXGI.
+- **Odfiltrowanie szumu aplikacji audio**: `Clip Forge`, `msedgewebview2`, `explorer`, `steamwebhelper`, `steam`, `wallpaper64` i procesy systemowe nie zajmują już cennych slotów ścieżek audio.
+- **Bezalokacyjny bufor RAM (0 presji na GC)** + **3 tryby bufora (`Auto` / `Zawsze RAM` / `Zawsze Dysk`)** + **żywy kalkulator rozmiaru MB** przy suwaku + **wybór własnego folderu/dysku** dla bufora dyskowego.
+- **Bezpieczne dynamiczne audio**: Nie zeruje już bufora w środku meczu przy losowych dźwiękach z przeglądarki — odświeża ścieżki przy uruchomieniu/zmianie gry.
+- **5-sekundowa tolerancja dla auto-pauzy DRM/Netflix** (szybki klik na drugim monitorze nie kasuje bufora gry) + pola **własnych słów kluczowych i wyjątków** w Ustawieniach.
+- **Auto-Recovery po Alt-Tab / zmianie rozdzielczości (4:3 stretched)**: Automatyczne wznawianie bufora Replay po resecie DXGI (do 3 prób na minutę).
+
+### Nowe funkcje w edytorze NLE i bibliotece
+- **Przyciszanie fragmentu audio (Ducking `0%–75%`)**: Oprócz pełnego wyciszenia (`0%`) można teraz płynnie przyciszyć wybrany fragment dowolnej ścieżki (np. `15%`, `25%`, `40%`, `60%`) — działa zarówno w **podglądzie na żywo**, jak i w eksporcie FFmpeg (z pomarańczową nakładką `%` na fali dźwiękowej).
+- **Uproszczony mikser z grupowaniem (`Game` / `Chat` / `Mic` / `Media`) z rozwijaniem aplikacji**: Możesz sterować całą grupą jednym suwakiem albo kliknąć `▸ N apek`, żeby rozwinąć konkretne aplikacje (`Discord`, `Spotify`, `Gra`, przeglądarka) i regulować każdą z osobna. Przełącznik dostępny zarówno w Ustawieniach, jak i bezpośrednio na pasku edytora.
+- **Powiększanie/pomniejszanie edytora myszką + kontrola ścieżek**: Przeciągalny pasek podziału (`ns-resize`, dwuklik = reset) między podglądem wideo a osią czasu, przycisk zmiany wysokości ścieżek (`Kompakt / Standard / Duże`), zwijanie pojedynczych ścieżek (`▾`/`▸`) oraz ich ukrywanie/usuwanie (`✕`) z możliwością przywrócenia.
+- **Interaktywna propozycja czyszczenia limitu dysku**: Po przekroczeniu limitu GB Clip Forge nie usuwa już klipów w ciemno — pokazuje baner i okno z miniaturkami najstarszych nieulubionych klipów, podglądem zwolnionego miejsca, checkboxami i przyciskiem `⭐ Zachowaj (Ulubione)`.
+- **Uchwyty przycinania na podzielonych segmentach po `Split (S)`** + obsługa **multi-segment w `Lossless Trim` (`-c copy`)** + jasne etykiety kodeków pod Discorda (`H.264 100% inline` / `AV1 2× ostrzejszy` / `HEVC archiwum`).
+
+---
+
 ## v2.2.0 (2026-12-04) — Power-User Studio Update
 
 ### Rejestrator, Bufor RAM i Prywatność

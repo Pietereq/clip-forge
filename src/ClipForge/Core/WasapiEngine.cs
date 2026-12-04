@@ -74,9 +74,11 @@ public static class WasapiEngine
 
     private static readonly HashSet<string> NoiseProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
-        "explorer", "svchost", "audiodg", "shellhost", "shellexperiencehost",
-        "searchhost", "wallpaper64", "wallpaper32", "steamwebhelper", "steelseriessonar",
-        "clipforge", "system", "idle"
+        "explorer", "svchost", "audiodg", "shellhost", "shellexperiencehost", "startmenuexperiencehost",
+        "searchhost", "runtimebroker", "textinputhost", "applicationframehost", "systemsettings",
+        "wallpaper64", "wallpaper32", "steamwebhelper", "steam", "epicwebhelper", "riotclientux",
+        "steelseriessonar", "steelseriesgg", "steelseriesggclient", "msedgewebview2",
+        "nvcontainer", "nvidia share", "clipforge", "system", "idle"
     };
 
     private static T RunMta<T>(Func<T> func)

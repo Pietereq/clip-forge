@@ -480,6 +480,53 @@ public sealed class ClipScanner : IDisposable
         return removed;
     }
 
+    public object GetStorageQuotaStatus(int quotaGb, string recordingsDir)
+    {
+        long quotaBytes = quotaGb > 0 ? quotaGb * 1024L * 1024L * 1024L : 0;
+        long totalBytes = 0;
+        var suggestions = new List<object>();
+
+        List<ClipInfo> allClips;
+        lock (_lock) allClips = _clips.Values.ToList();
+
+        // Include watched clips (preferring recordingsDir if it has clips, otherwise all clips in library)
+        string recNorm = !string.IsNullOrWhiteSpace(recordingsDir) ? Path.GetFullPath(recordingsDir) : "";
+        var scoped = allClips.Where(c => !string.IsNullOrEmpty(recNorm) &&
+            Path.GetFullPath(c.path).StartsWith(recNorm, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (scoped.Count == 0) scoped = allClips;
+
+        totalBytes = scoped.Sum(c => c.size);
+        bool exceeded = quotaBytes > 0 && totalBytes > quotaBytes;
+        long overBytes = exceeded ? totalBytes - quotaBytes : 0;
+
+        if (exceeded)
+        {
+            long acc = 0;
+            // Suggest oldest non-favorite clips until we free enough to sit comfortably 10% below quota
+            long targetFree = overBytes + Math.Min(quotaBytes / 10, 2L * 1024 * 1024 * 1024);
+            foreach (var c in scoped.Where(x => !x.favorite).OrderBy(x => x.mtime))
+            {
+                suggestions.Add(new
+                {
+                    c.id, c.title, c.game_name, c.mtime, c.duration, c.size, c.path
+                });
+                acc += c.size;
+                if (acc >= targetFree && suggestions.Count >= 3) break;
+                if (suggestions.Count >= 40) break;
+            }
+        }
+
+        return new
+        {
+            quota_gb = quotaGb,
+            quota_bytes = quotaBytes,
+            total_bytes = totalBytes,
+            exceeded,
+            over_bytes = overBytes,
+            suggestions
+        };
+    }
+
     public object Snapshot()
     {
         lock (_lock)

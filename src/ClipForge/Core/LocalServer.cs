@@ -54,7 +54,15 @@ public sealed class LocalServer : IDisposable
                     }
                     var cfg = ConfigStore.Load();
                     if (cfg.StorageQuotaGb > 0)
-                        Scanner.EnforceStorageQuota(cfg.StorageQuotaGb, cfg.RecordingsDir);
+                    {
+                        if (string.Equals(cfg.StorageQuotaMode, "auto", StringComparison.OrdinalIgnoreCase))
+                            Scanner.EnforceStorageQuota(cfg.StorageQuotaGb, cfg.RecordingsDir);
+                        else
+                        {
+                            var qSt = Scanner.GetStorageQuotaStatus(cfg.StorageQuotaGb, cfg.RecordingsDir);
+                            Broadcast(new { type = "storage_quota_status", status = qSt });
+                        }
+                    }
                 }
                 catch { }
                 Scanner.ScheduleRescan();
@@ -219,6 +227,8 @@ public sealed class LocalServer : IDisposable
                     export_dir = cfg.ExportDir,
                     recordings_dir = cfg.RecordingsDir,
                     storage_quota_gb = cfg.StorageQuotaGb,
+                    storage_quota_mode = cfg.StorageQuotaMode,
+                    grouped_audio_mixer = cfg.GroupedAudioMixer,
                     default_export_codec = cfg.DefaultExportCodec,
                     prefer_nvenc = cfg.PreferNvenc,
                     auto_copy_clipboard = cfg.AutoCopyClipboard,
@@ -271,6 +281,10 @@ public sealed class LocalServer : IDisposable
                 if (root.TryGetProperty("sync_windhawk_accent", out var v5)) cfg.SyncWindhawkAccent = v5.GetBoolean();
                 if (root.TryGetProperty("storage_quota_gb", out var vSq) && vSq.ValueKind == JsonValueKind.Number)
                     cfg.StorageQuotaGb = Math.Clamp(vSq.GetInt32(), 0, 2000);
+                if (root.TryGetProperty("storage_quota_mode", out var vSqm) && vSqm.GetString() is string sqm)
+                    cfg.StorageQuotaMode = sqm is "auto" or "ask" ? sqm : "ask";
+                if (root.TryGetProperty("grouped_audio_mixer", out var vGam))
+                    cfg.GroupedAudioMixer = vGam.GetBoolean();
                 if (root.TryGetProperty("default_export_codec", out var vEc) && vEc.GetString() is string ec)
                     cfg.DefaultExportCodec = ec;
                 if (root.TryGetProperty("recorder", out var vRec) && vRec.ValueKind == JsonValueKind.Object)
@@ -283,7 +297,7 @@ public sealed class LocalServer : IDisposable
                     if (cfg.Recorder.InGameIndicator != oldInd) OnRecorderStateChanged?.Invoke(Recorder.Status());
                 }
                 ConfigStore.Save(cfg);
-                if (cfg.StorageQuotaGb > 0)
+                if (cfg.StorageQuotaGb > 0 && string.Equals(cfg.StorageQuotaMode, "auto", StringComparison.OrdinalIgnoreCase))
                     _ = Task.Run(() => { if (Scanner.EnforceStorageQuota(cfg.StorageQuotaGb, cfg.RecordingsDir) > 0) Scanner.ScheduleRescan(); });
                 string acc = GetActiveAccent(cfg);
                 Broadcast(new { type = "accent_updated", color = acc, theme = cfg.ThemePreset });
@@ -544,7 +558,7 @@ public sealed class LocalServer : IDisposable
                 bool previews = req.QueryString["previews"] != "0";
                 var monitors = WindowPreviewer.CaptureMonitors(previews);
                 var windows = WindowPreviewer.CaptureWindows(previews, 16);
-                var apps = WasapiEngine.ListAudioApps(excludeSystemNoise: false);
+                var apps = WasapiEngine.ListAudioApps(excludeSystemNoise: true);
                 var mics = WasapiEngine.ListMicrophones();
                 var cfg = ConfigStore.Load();
                 await SendJson(res, new
@@ -622,6 +636,28 @@ public sealed class LocalServer : IDisposable
                 return;
             }
 
+            if (method == "POST" && path == "/api/recorder/pick-buffer-dir")
+            {
+                var cfg = ConfigStore.Load();
+                string? picked = Win32Helpers.PickFolderDialog(string.IsNullOrWhiteSpace(cfg.Recorder.DiskBufferDir) ? AppPaths.BufferDir : cfg.Recorder.DiskBufferDir);
+                if (!string.IsNullOrWhiteSpace(picked))
+                {
+                    cfg.Recorder.DiskBufferDir = picked;
+                    ConfigStore.Save(cfg);
+                    await SendJson(res, new { ok = true, path = picked });
+                }
+                else await SendJson(res, new { ok = false });
+                return;
+            }
+
+            if (method == "GET" && path == "/api/storage/status")
+            {
+                var cfg = ConfigStore.Load();
+                var st = Scanner.GetStorageQuotaStatus(cfg.StorageQuotaGb, cfg.RecordingsDir);
+                await SendJson(res, st);
+                return;
+            }
+
             // Extract frame PNG -> copy directly to Windows Clipboard (Ctrl+V!)
             if (method == "POST" && path.StartsWith("/api/clips/") && path.EndsWith("/frame"))
             {
@@ -640,7 +676,7 @@ public sealed class LocalServer : IDisposable
                 return;
             }
 
-            // Ultra-fast Lossless Trim (-c copy) + optional move original to Recycle Bin
+            // Ultra-fast Lossless Trim (-c copy, supports single & multi-segment Split cuts) + optional move original to Recycle Bin
             if (method == "POST" && path == "/api/clips/lossless-trim")
             {
                 using var doc = await ReadJson(req);
@@ -650,7 +686,9 @@ public sealed class LocalServer : IDisposable
                 double start = Math.Max(0, r.GetProperty("start").GetDouble());
                 double end = r.GetProperty("end").GetDouble();
                 bool delOrig = r.TryGetProperty("delete_original", out var dEl) && dEl.GetBoolean();
-                var (outPath, fileName, sz, elapsed) = CompressorEngine.LosslessTrim(clip.path, start, end, delOrig);
+                var keepSegs = r.TryGetProperty("keep_segments", out var ks) && ks.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<KeepSegmentItem>>(ks.GetRawText(), _json) : null;
+                var (outPath, fileName, sz, elapsed) = CompressorEngine.LosslessTrim(clip.path, start, end, delOrig, keepSegs);
                 Scanner.Scan();
                 Broadcast(new { type = "library_updated" });
                 await SendJson(res, new { ok = true, output_path = outPath, filename = fileName, size_mb = Math.Round(sz / (1024.0 * 1024.0), 2), elapsed_sec = elapsed, deleted_original = delOrig });
@@ -860,6 +898,12 @@ public sealed class LocalServer : IDisposable
         if (el.TryGetProperty("video_codec", out var pVc) && pVc.GetString() is string vc) rec.VideoCodec = vc;
         if (el.TryGetProperty("buffer_seconds", out var p8)) rec.BufferSeconds = Math.Clamp(p8.GetInt32(), 30, 1800);
         if (el.TryGetProperty("ram_buffer", out var pRb)) rec.RamBuffer = pRb.GetBoolean();
+        if (el.TryGetProperty("buffer_storage_mode", out var pBsm) && pBsm.GetString() is string bsm)
+            rec.BufferStorageMode = bsm is "auto" or "ram" or "disk" ? bsm : "auto";
+        if (el.TryGetProperty("ram_buffer_limit_mb", out var pRbl) && pRbl.ValueKind == JsonValueKind.Number)
+            rec.RamBufferLimitMb = Math.Clamp(pRbl.GetInt32(), 128, 2048);
+        if (el.TryGetProperty("disk_buffer_dir", out var pDbd) && pDbd.GetString() is string dbd)
+            rec.DiskBufferDir = dbd;
         if (el.TryGetProperty("hotkey", out var p9) && p9.GetString() is string hk) rec.Hotkey = hk;
         if (el.TryGetProperty("secondary_hotkey", out var pHk2) && pHk2.GetString() is string hk2) rec.SecondaryHotkey = hk2;
         if (el.TryGetProperty("secondary_buffer_seconds", out var pSb2)) rec.SecondaryBufferSeconds = Math.Clamp(pSb2.GetInt32(), 10, 1800);
@@ -874,6 +918,8 @@ public sealed class LocalServer : IDisposable
         if (el.TryGetProperty("auto_detect_game_name", out var pAdg)) rec.AutoDetectGameName = pAdg.GetBoolean();
         if (el.TryGetProperty("auto_record_games_only", out var pArg)) rec.AutoRecordGamesOnly = pArg.GetBoolean();
         if (el.TryGetProperty("pause_on_drm_privacy", out var pDrm)) rec.PauseOnDrmPrivacy = pDrm.GetBoolean();
+        if (el.TryGetProperty("drm_custom_keywords", out var pDck) && pDck.GetString() is string dck) rec.DrmCustomKeywords = dck;
+        if (el.TryGetProperty("drm_excluded_keywords", out var pDek) && pDek.GetString() is string dek) rec.DrmExcludedKeywords = dek;
         if (el.TryGetProperty("hdr_tonemap", out var pHdr)) rec.HdrTonemap = pHdr.GetBoolean();
         if (el.TryGetProperty("in_game_indicator", out var pInd)) rec.InGameIndicator = pInd.GetBoolean();
     }

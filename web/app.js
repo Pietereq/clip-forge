@@ -32,12 +32,18 @@
     selectedWindowHwnd: 0,
     recQuality: "very_high",
     recBufferSec: 60,
+    bufferStorageMode: "auto",
+    ramBufferLimitMb: 512,
     hotkey: "Alt+F10",
     secondaryHotkey: "Alt+F9",
     markerHotkey: "Alt+F8",
     activeHotkeyTarget: "primary",
     recordingHotkey: false,
     recState: { mode: "idle", elapsed_sec: 0, tracks: [] },
+
+    // Storage cleanup modal state
+    storageStatus: null,
+    cleanupSelectedIds: new Set(),
 
     // Gallery bulk select
     selectedClipIds: new Set(),
@@ -56,6 +62,9 @@
     selectedSegIdx: -1,
     timelineZoom: 1,
     masterVolume: 1.0,
+    groupedAudioMixer: true,
+    expandedAudioGroups: { game: false, chat: false, mic: false, media: false },
+    trackHeightMode: "normal", // "compact" | "normal" | "tall"
     undoStack: [],
     redoStack: [],
     loopTrim: true,
@@ -282,6 +291,8 @@
           openClipById(msg.clip_id);
         } else if (msg.type === "recorder_state" && msg.state) {
           updateRecorderUI(msg.state);
+        } else if (msg.type === "storage_quota_status" && msg.status) {
+          applyStorageQuotaUI(msg.status);
         } else if (msg.type === "update_available" && msg.update) {
           renderUpdateInfo(msg.update);
           toast(`Dostępna aktualizacja Clip Forge v${msg.update.latest_version}`, "success");
@@ -333,21 +344,35 @@
       $("cfgExportDir").textContent = s.export_dir || "";
 
       const rc = s.recorder_config || {};
+      state.bufferStorageMode = rc.buffer_storage_mode || (rc.ram_buffer === false ? "disk" : "auto");
+      state.ramBufferLimitMb = rc.ram_buffer_limit_mb || 512;
+      state.groupedAudioMixer = s.grouped_audio_mixer !== false;
+
       if ($("cfgPauseDrmPrivacy")) $("cfgPauseDrmPrivacy").checked = rc.pause_on_drm_privacy !== false;
-      if ($("cfgRamBuffer")) $("cfgRamBuffer").checked = rc.ram_buffer !== false;
+      if ($("cfgDrmCustom")) $("cfgDrmCustom").value = rc.drm_custom_keywords || "";
+      if ($("cfgDrmExcluded")) $("cfgDrmExcluded").value = rc.drm_excluded_keywords || "";
+      if ($("cfgBufferStorageMode")) $("cfgBufferStorageMode").value = state.bufferStorageMode;
+      if ($("recBufferStorageMode")) $("recBufferStorageMode").value = state.bufferStorageMode;
+      if ($("cfgRamLimitMb")) $("cfgRamLimitMb").value = String(state.ramBufferLimitMb);
+      if ($("cfgDiskBufferDir")) $("cfgDiskBufferDir").textContent = rc.disk_buffer_dir || "Domyślny";
+      if ($("cfgGroupedAudioMixer")) $("cfgGroupedAudioMixer").checked = state.groupedAudioMixer;
+      if ($("btnToggleGroupedMixer")) $("btnToggleGroupedMixer").classList.toggle("active", state.groupedAudioMixer);
       if ($("cfgAutoDetectGame")) $("cfgAutoDetectGame").checked = rc.auto_detect_game_name !== false;
       if ($("cfgAutoRecordGames")) $("cfgAutoRecordGames").checked = Boolean(rc.auto_record_games_only);
       if ($("cfgDynamicAudio")) $("cfgDynamicAudio").checked = rc.dynamic_audio_refresh !== false;
       if ($("cfgHdrTonemap")) $("cfgHdrTonemap").checked = Boolean(rc.hdr_tonemap);
       if ($("cfgInGameIndicator")) $("cfgInGameIndicator").checked = Boolean(rc.in_game_indicator);
       if ($("cfgStorageQuota")) $("cfgStorageQuota").value = String(s.storage_quota_gb || 0);
+      if ($("cfgStorageQuotaMode")) $("cfgStorageQuotaMode").value = s.storage_quota_mode || "ask";
       if ($("cfgSecondarySec")) $("cfgSecondarySec").value = String(rc.secondary_buffer_seconds || 30);
 
       setHotkeyUI(rc.hotkey || "Alt+F10", "primary");
       setHotkeyUI(rc.secondary_hotkey || "Alt+F9", "secondary");
       setHotkeyUI(rc.marker_hotkey || "Alt+F8", "marker");
+      updateBufferEstimateUI();
       renderWatchedFolders();
       if (s.recorder_state) updateRecorderUI(s.recorder_state);
+      checkStorageQuota();
     } catch (e) { console.error(e); }
   }
 
@@ -680,10 +705,13 @@
       if (cfg.resolution) $("recResolution").value = cfg.resolution;
       if (cfg.fps) $("recFps").value = String(cfg.fps);
       if (cfg.video_codec && $("recVideoCodec")) $("recVideoCodec").value = cfg.video_codec;
-      if ($("recRamBuffer")) $("recRamBuffer").checked = cfg.ram_buffer !== false;
+      state.bufferStorageMode = cfg.buffer_storage_mode || (cfg.ram_buffer === false ? "disk" : "auto");
+      state.ramBufferLimitMb = cfg.ram_buffer_limit_mb || 512;
+      if ($("recBufferStorageMode")) $("recBufferStorageMode").value = state.bufferStorageMode;
       setHotkeyUI(cfg.hotkey || state.hotkey || "Alt+F10", "primary");
       setRecQuality(cfg.quality || "very_high");
       setRecBufferSec(cfg.buffer_seconds || 60);
+      updateBufferEstimateUI();
 
       $("recAutoApps").checked = cfg.auto_capture_all_apps !== false;
       $("recCaptureMic").checked = cfg.capture_mic !== false;
@@ -826,9 +854,29 @@
     }
   }
 
+  const QUALITY_KBPS = { low: 4000, medium: 8000, high: 15000, very_high: 24000, ultra: 40000 };
+
+  function updateBufferEstimateUI() {
+    const badge = $("recBufferEstBadge");
+    if (!badge) return;
+    const kbps = (QUALITY_KBPS[state.recQuality] || 24000) + 512;
+    const mb = Math.round((kbps * (state.recBufferSec || 60)) / 8192);
+    const mode = $("recBufferStorageMode")?.value || state.bufferStorageMode || "auto";
+    const lim = state.ramBufferLimitMb || 512;
+    const useRam = mode === "ram" || (mode === "auto" && mb <= lim);
+    const szTxt = mb >= 1024 ? `~${(mb / 1024).toFixed(1)} GB` : `~${mb} MB`;
+    const whereTxt = useRam ? "RAM" : (mode === "auto" ? "Dysk (Auto)" : "Dysk");
+    badge.textContent = `${szTxt} • ${whereTxt}`;
+    badge.classList.toggle("warn", useRam && mb > 950);
+    badge.title = useRam && mb > 950
+      ? "Wysokie zużycie pamięci RAM — przy 16 GB RAM zalecany jest tryb Auto lub Dysk"
+      : `Szacowany rozmiar bufora Replay: ${szTxt} (${whereTxt})`;
+  }
+
   function setRecQuality(q) {
     state.recQuality = q;
     document.querySelectorAll("#recQualityPills .seg-q").forEach((b) => b.classList.toggle("active", b.dataset.q === q));
+    updateBufferEstimateUI();
   }
 
   function setRecBufferSec(sec) {
@@ -836,6 +884,7 @@
     $("recBufferSlider").value = String(sec);
     $("recBufferLabel").textContent = fmtBuffer(state.recBufferSec);
     document.querySelectorAll("#recBufferChips .chip").forEach((c) => c.classList.toggle("active", Number(c.dataset.sec) === state.recBufferSec));
+    updateBufferEstimateUI();
   }
 
   function collectRecorderSettings() {
@@ -845,6 +894,7 @@
         manualApps.push({ pid: parseInt(cb.dataset.pid, 10), process: cb.dataset.proc, name: cb.dataset.name });
       });
     }
+    const bMode = $("recBufferStorageMode")?.value || state.bufferStorageMode || "auto";
     return {
       capture_mode: state.selectedCaptureMode,
       monitor_index: state.selectedMonitorIdx,
@@ -853,7 +903,8 @@
       resolution: $("recResolution").value,
       fps: parseInt($("recFps").value, 10),
       video_codec: $("recVideoCodec")?.value || "h264",
-      ram_buffer: $("recRamBuffer") ? $("recRamBuffer").checked : true,
+      buffer_storage_mode: bMode,
+      ram_buffer: bMode !== "disk",
       quality: state.recQuality,
       buffer_seconds: state.recBufferSec,
       hotkey: state.hotkey || "Alt+F10",
@@ -983,15 +1034,17 @@
     if (!liveTrackPlayers.length || !audioCtx) return;
     const curT = video.currentTime || 0;
     for (const p of liveTrackPlayers) {
-      const cfg = state.trackMix.find((x) => x.index === p.index) || { volume: 1.0, muted: false, denoise: false };
-      let vol = cfg.muted ? 0.0 : cfg.volume;
+      const cfg = state.trackMix.find((x) => x.index === p.index) || { volume: 1.0, muted: false, hidden: false, denoise: false };
+      let vol = (cfg.muted || cfg.hidden) ? 0.0 : cfg.volume;
       if (vol > 0) {
+        let segFactor = 1.0;
         for (const seg of state.muteSegments) {
           if (curT >= seg.start && curT <= seg.end && (seg.track === null || seg.track === p.index)) {
-            vol = 0.0;
-            break;
+            const sv = typeof seg.volume === "number" ? seg.volume : 0.0;
+            segFactor = Math.min(segFactor, sv);
           }
         }
+        vol *= segFactor;
       }
       // Live Denoise preview DSP toggle
       if (p.hpNode && p.compNode) {
@@ -1041,11 +1094,15 @@
     state.trackMix = (clip.audio_tracks || []).map((t) => ({
       index: t.index,
       title: t.title,
+      group: classifyTrackGroup(t.title),
       volume: 1.0,
       muted: false,
       denoise: false,
+      collapsed: false,
+      hidden: false,
       peaks: null,
     }));
+    state.expandedAudioGroups = { game: false, chat: false, mic: false, media: false };
 
     setView("editor");
     setTimelineZoom(1);
@@ -1219,10 +1276,43 @@
       el.className = `keep-seg-block ${state.selectedSegIdx === idx ? "selected" : ""}`;
       el.style.left = `${(seg.start / total) * 100}%`;
       el.style.width = `${Math.max(0.6, ((seg.end - seg.start) / total) * 100)}%`;
-      el.title = `Segment ${idx + 1}: ${fmtTime(seg.start)} – ${fmtTime(seg.end)} (kliknij ✕ lub Delete aby wyciąć)`;
-      el.innerHTML = `<button class="keep-seg-del" type="button" title="Wytnij ten fragment">✕</button>`;
+      el.title = `Segment ${idx + 1}: ${fmtTime(seg.start)} – ${fmtTime(seg.end)} (przeciągnij krawędzie aby przyciąć, ✕ lub Delete aby wyciąć)`;
+      el.innerHTML = `<div class="seg-grip seg-grip-l" title="Przesuń początek segmentu"></div><button class="keep-seg-del" type="button" title="Wytnij ten fragment">✕</button><div class="seg-grip seg-grip-r" title="Przesuń koniec segmentu"></div>`;
+
+      const startSegDrag = (side, e) => {
+        e.stopPropagation();
+        pushUndo();
+        const lane = $("videoLane");
+        const onMove = (ev) => {
+          const t = timeAtX(lane, ev.clientX);
+          const minT = idx > 0 ? state.keepSegments[idx - 1].end + 0.05 : 0;
+          const maxT = idx < state.keepSegments.length - 1 ? state.keepSegments[idx + 1].start - 0.05 : total;
+          if (side === "l") {
+            seg.start = Number(Math.min(Math.max(minT, t), seg.end - 0.25).toFixed(2));
+            video.currentTime = seg.start;
+          } else {
+            seg.end = Number(Math.max(Math.min(maxT, t), seg.start + 0.25).toFixed(2));
+            video.currentTime = Math.max(seg.start, seg.end - 0.12);
+          }
+          state.trimStart = state.keepSegments[0].start;
+          state.trimEnd = state.keepSegments[state.keepSegments.length - 1].end;
+          updateTimelineUI();
+          schedulePlan();
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      };
+
+      el.querySelector(".seg-grip-l").addEventListener("pointerdown", (e) => startSegDrag("l", e));
+      el.querySelector(".seg-grip-r").addEventListener("pointerdown", (e) => startSegDrag("r", e));
+
       el.addEventListener("pointerdown", (e) => {
         e.stopPropagation();
+        if (e.target.closest(".seg-grip")) return;
         if (e.target.closest(".keep-seg-del")) { deleteKeepSegment(idx); return; }
         state.selectedSegIdx = idx;
         renderKeepSegments();
@@ -1286,87 +1376,228 @@
     }
   }
 
+  const AUDIO_GROUPS = [
+    { id: "game", label: "Game", color: TRACK_COLORS[0] },
+    { id: "chat", label: "Chat", color: TRACK_COLORS[1] },
+    { id: "mic", label: "Mic", color: TRACK_COLORS[2] },
+    { id: "media", label: "Media / Inne", color: TRACK_COLORS[3] },
+  ];
+
+  function classifyTrackGroup(title) {
+    const low = (title || "").toLowerCase();
+    if (/(mikrofon|\bmic\b|microphone|headset mic)/.test(low)) return "mic";
+    if (/(discord|czat|chat|teamspeak|teams|skype|slack|mumble|ventrilo)/.test(low)) return "chat";
+    if (/(spotify|chrome|firefox|edge|zen|opera|brave|vivaldi|vlc|music|media|youtube|system \(inne\)|itunes)/.test(low)) return "media";
+    return "game";
+  }
+
+  function updateHiddenTracksBtn() {
+    const btn = $("btnRestoreHiddenTracks");
+    if (!btn) return;
+    const hiddenCount = state.trackMix.filter((t) => t.hidden).length;
+    btn.classList.toggle("hidden", hiddenCount === 0);
+    btn.textContent = `Przywróć (${hiddenCount})`;
+  }
+
+  function buildSingleTrackRow(tr, col, isSubtrack = false) {
+    const pct = Math.round(tr.volume * 100);
+    const row = document.createElement("div");
+    row.className = `nle-row nle-audio-row ${isSubtrack ? "nle-subtrack-row" : ""} ${tr.collapsed ? "collapsed" : ""}`;
+    row.innerHTML = `
+      <div class="nle-track-head">
+        <div class="audio-head-top">
+          <span class="audio-head-name" style="color:${col.label}"></span>
+          <div class="track-head-actions">
+            <span class="audio-head-pct">${tr.muted ? "MUTE" : `${pct}%`}</span>
+            <button class="track-mini-btn btn-collapse-tr" type="button" title="${tr.collapsed ? "Rozwiń wysokość ścieżki" : "Zmniejsz ścieżkę"}">${tr.collapsed ? "▸" : "▾"}</button>
+            <button class="track-mini-btn danger btn-hide-tr" type="button" title="Usuń / ukryj ścieżkę z edytora i eksportu">✕</button>
+          </div>
+        </div>
+        <div class="audio-head-controls">
+          <button class="track-mute-btn ${tr.muted ? "muted" : ""}" type="button" title="Wycisz ścieżkę">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              ${tr.muted
+                ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`
+                : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/><path d="M19.07 4.93a10 10 0 010 14.14"/>`}
+            </svg>
+          </button>
+          <input type="range" class="track-vol-slider" style="accent-color:${col.label}" min="0" max="200" step="5" value="${pct}" />
+          <button class="track-denoise-btn ${tr.denoise ? "active" : ""}" type="button" title="Odszumianie i wyrównanie głosu (podgląd na żywo + FFmpeg)">Denoise</button>
+        </div>
+      </div>
+      <div class="nle-lane nle-audio-lane" data-track-lane="${tr.index}">
+        <canvas class="waveform-canvas" id="waveCanvas_${tr.index}"></canvas>
+      </div>
+    `;
+
+    row.querySelector(".audio-head-name").textContent = tr.title;
+    const pctEl = row.querySelector(".audio-head-pct");
+    const slider = row.querySelector("input");
+    const muteBtn = row.querySelector(".track-mute-btn");
+    const denoiseBtn = row.querySelector(".track-denoise-btn");
+
+    row.querySelector(".btn-collapse-tr").addEventListener("click", (e) => {
+      e.stopPropagation();
+      tr.collapsed = !tr.collapsed;
+      renderAudioLanes();
+    });
+    row.querySelector(".btn-hide-tr").addEventListener("click", (e) => {
+      e.stopPropagation();
+      pushUndo();
+      tr.hidden = true;
+      tr.muted = true;
+      renderAudioLanes();
+      applyLiveAudioGains();
+      toast(`Ukryto ścieżkę „${tr.title}” (kliknij „Przywróć”, aby cofnąć)`);
+    });
+
+    denoiseBtn.addEventListener("click", () => {
+      pushUndo();
+      tr.denoise = !tr.denoise;
+      denoiseBtn.classList.toggle("active", tr.denoise);
+      applyLiveAudioGains();
+      toast(tr.denoise
+        ? `Włączono odszumianie (podgląd na żywo + eksport): ${tr.title}`
+        : `Wyłączono odszumianie na: ${tr.title}`);
+    });
+
+    slider.addEventListener("input", () => {
+      const v = parseInt(slider.value, 10);
+      tr.volume = v / 100;
+      tr.muted = v === 0;
+      pctEl.textContent = tr.muted ? "MUTE" : `${v}%`;
+      muteBtn.classList.toggle("muted", tr.muted);
+      applyLiveAudioGains();
+      drawTrackWaveform(tr);
+    });
+
+    muteBtn.addEventListener("click", () => {
+      pushUndo();
+      tr.muted = !tr.muted;
+      if (!tr.muted && tr.volume === 0) tr.volume = 1.0;
+      renderAudioLanes();
+      applyLiveAudioGains();
+    });
+
+    const lane = row.querySelector(".nle-audio-lane");
+    lane.addEventListener("pointerdown", (e) => {
+      const rect = lane.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      video.currentTime = ratio * getClipDuration();
+      updateTimelineUI();
+    });
+    return row;
+  }
+
   function renderAudioLanes() {
     const container = $("audioLanesContainer");
     container.innerHTML = "";
-    for (let i = 0; i < state.trackMix.length; i++) {
-      const tr = state.trackMix[i];
-      const col = TRACK_COLORS[i % TRACK_COLORS.length];
-      const pct = Math.round(tr.volume * 100);
+    updateHiddenTracksBtn();
 
-      const row = document.createElement("div");
-      row.className = "nle-row nle-audio-row";
-      row.innerHTML = `
-        <div class="nle-track-head">
-          <div class="audio-head-top">
-            <span class="audio-head-name" style="color:${col.label}"></span>
-            <span class="audio-head-pct">${tr.muted ? "MUTE" : `${pct}%`}</span>
+    const visibleTracks = state.trackMix.filter((t) => !t.hidden);
+    const wrap = $("nleTracksWrap");
+    if (wrap) wrap.dataset.trackSize = state.trackHeightMode || "normal";
+
+    if (state.groupedAudioMixer && visibleTracks.length >= 2) {
+      for (const grp of AUDIO_GROUPS) {
+        const members = visibleTracks.filter((t) => (t.group || classifyTrackGroup(t.title)) === grp.id);
+        if (!members.length) continue;
+
+        const allMuted = members.every((m) => m.muted);
+        const avgVol = members.reduce((a, m) => a + m.volume, 0) / members.length;
+        const pct = Math.round(avgVol * 100);
+        const anyDenoise = members.some((m) => m.denoise);
+        const expanded = Boolean(state.expandedAudioGroups[grp.id]);
+
+        const gRow = document.createElement("div");
+        gRow.className = "nle-row nle-audio-row nle-group-row";
+        gRow.innerHTML = `
+          <div class="nle-track-head">
+            <div class="audio-head-top">
+              <span class="audio-head-name" style="color:${grp.color.label}">${grp.label}</span>
+              <div class="track-head-actions">
+                <button class="group-expand-btn" type="button" title="Rozwiń aplikacje w tej grupie (${members.map((m) => m.title).join(", ")})">${expanded ? "▾" : "▸"} ${members.length} ${members.length === 1 ? "apka" : "apek"}</button>
+                <span class="audio-head-pct">${allMuted ? "MUTE" : `${pct}%`}</span>
+              </div>
+            </div>
+            <div class="audio-head-controls">
+              <button class="track-mute-btn ${allMuted ? "muted" : ""}" type="button" title="Wycisz całą grupę ${grp.label}">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  ${allMuted
+                    ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`
+                    : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/><path d="M19.07 4.93a10 10 0 010 14.14"/>`}
+                </svg>
+              </button>
+              <input type="range" class="track-vol-slider" style="accent-color:${grp.color.label}" min="0" max="200" step="5" value="${pct}" />
+              <button class="track-denoise-btn ${anyDenoise ? "active" : ""}" type="button" title="Odszumianie dla całej grupy ${grp.label}">Denoise</button>
+            </div>
           </div>
-          <div class="audio-head-controls">
-            <button class="track-mute-btn ${tr.muted ? "muted" : ""}" type="button" title="Wycisz ścieżkę">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                ${tr.muted
-                  ? `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>`
-                  : `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 010 7.07"/><path d="M19.07 4.93a10 10 0 010 14.14"/>`}
-              </svg>
-            </button>
-            <input type="range" class="track-vol-slider" style="accent-color:${col.label}" min="0" max="200" step="5" value="${pct}" />
-            <button class="track-denoise-btn ${tr.denoise ? "active" : ""}" type="button" title="Odszumianie i wyrównanie głosu (Denoise + Voice Compressor FFmpeg)">Denoise</button>
+          <div class="nle-lane nle-audio-lane">
+            <canvas class="waveform-canvas" id="waveGroupCanvas_${grp.id}"></canvas>
           </div>
-        </div>
-        <div class="nle-lane nle-audio-lane" data-track-lane="${tr.index}">
-          <canvas class="waveform-canvas" id="waveCanvas_${tr.index}"></canvas>
-        </div>
-      `;
+        `;
 
-      row.querySelector(".audio-head-name").textContent = tr.title;
-      const pctEl = row.querySelector(".audio-head-pct");
-      const slider = row.querySelector("input");
-      const muteBtn = row.querySelector(".track-mute-btn");
-      const denoiseBtn = row.querySelector(".track-denoise-btn");
+        gRow.querySelector(".group-expand-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.expandedAudioGroups[grp.id] = !expanded;
+          renderAudioLanes();
+        });
+        const gSlider = gRow.querySelector("input");
+        const gPct = gRow.querySelector(".audio-head-pct");
+        const gMute = gRow.querySelector(".track-mute-btn");
+        gSlider.addEventListener("input", () => {
+          const v = parseInt(gSlider.value, 10);
+          for (const m of members) { m.volume = v / 100; m.muted = v === 0; }
+          gPct.textContent = v === 0 ? "MUTE" : `${v}%`;
+          gMute.classList.toggle("muted", v === 0);
+          applyLiveAudioGains();
+          redrawAllWaveforms();
+        });
+        gMute.addEventListener("click", () => {
+          pushUndo();
+          const nextMute = !allMuted;
+          for (const m of members) {
+            m.muted = nextMute;
+            if (!nextMute && m.volume === 0) m.volume = 1.0;
+          }
+          renderAudioLanes();
+          applyLiveAudioGains();
+        });
+        gRow.querySelector(".track-denoise-btn").addEventListener("click", () => {
+          pushUndo();
+          const nextD = !anyDenoise;
+          for (const m of members) m.denoise = nextD;
+          renderAudioLanes();
+          applyLiveAudioGains();
+        });
+        gRow.querySelector(".nle-audio-lane").addEventListener("pointerdown", (e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          video.currentTime = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * getClipDuration();
+          updateTimelineUI();
+        });
 
-      denoiseBtn.addEventListener("click", () => {
-        pushUndo();
-        tr.denoise = !tr.denoise;
-        denoiseBtn.classList.toggle("active", tr.denoise);
-        applyLiveAudioGains();
-        toast(tr.denoise
-          ? `Włączono odszumianie (podgląd na żywo + eksport): ${tr.title}`
-          : `Wyłączono odszumianie na: ${tr.title}`);
-      });
+        container.appendChild(gRow);
 
-      slider.addEventListener("input", () => {
-        const v = parseInt(slider.value, 10);
-        tr.volume = v / 100;
-        tr.muted = v === 0;
-        pctEl.textContent = tr.muted ? "MUTE" : `${v}%`;
-        muteBtn.classList.toggle("muted", tr.muted);
-        applyLiveAudioGains();
-        drawTrackWaveform(tr);
-      });
-
-      muteBtn.addEventListener("click", () => {
-        tr.muted = !tr.muted;
-        if (!tr.muted && tr.volume === 0) tr.volume = 1.0;
-        renderAudioLanes();
-        applyLiveAudioGains();
-      });
-
-      const lane = row.querySelector(".nle-audio-lane");
-      lane.addEventListener("pointerdown", (e) => {
-        const rect = lane.getBoundingClientRect();
-        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        video.currentTime = ratio * getClipDuration();
-        updateTimelineUI();
-      });
-
-      container.appendChild(row);
-      requestAnimationFrame(() => drawTrackWaveform(tr));
+        if (expanded) {
+          for (const tr of members) {
+            const subRow = buildSingleTrackRow(tr, grp.color, true);
+            container.appendChild(subRow);
+          }
+        }
+      }
+      requestAnimationFrame(() => redrawAllWaveforms());
+      return;
     }
+
+    for (let i = 0; i < visibleTracks.length; i++) {
+      const tr = visibleTracks[i];
+      const col = TRACK_COLORS[tr.index % TRACK_COLORS.length];
+      container.appendChild(buildSingleTrackRow(tr, col, false));
+    }
+    requestAnimationFrame(() => redrawAllWaveforms());
   }
 
-  function drawTrackWaveform(tr) {
-    const canvas = $(`waveCanvas_${tr.index}`);
+  function drawWaveformOnCanvas(canvas, peaks, col, volume, muted, trackFilterIdx) {
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
@@ -1382,15 +1613,12 @@
     const total = Math.max(getClipDuration(), 0.5);
     const startX = (state.trimStart / total) * w;
     const endX = (state.trimEnd / total) * w;
-    const col = TRACK_COLORS[tr.index % TRACK_COLORS.length];
 
     ctx.clearRect(0, 0, w, h);
 
-    // Highlighted selection region background (like SteelSeries GG!)
-    ctx.fillStyle = tr.muted ? "rgba(255,255,255,0.03)" : col.bg;
+    ctx.fillStyle = muted ? "rgba(255,255,255,0.03)" : col.bg;
     ctx.fillRect(startX, 2, Math.max(2, endX - startX), h - 4);
 
-    // Center baseline
     ctx.strokeStyle = "rgba(255,255,255,0.07)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1398,38 +1626,72 @@
     ctx.lineTo(w, h / 2);
     ctx.stroke();
 
-    // Waveform bars
-    const peaks = tr.peaks;
     if (peaks && peaks.length > 0) {
       const barW = w / peaks.length;
-      const gainVis = tr.muted ? 0.15 : Math.min(1.35, Math.max(0.25, tr.volume));
+      const gainVis = muted ? 0.15 : Math.min(1.35, Math.max(0.25, volume));
       for (let i = 0; i < peaks.length; i++) {
         const x = i * barW;
         const inSel = x >= startX && x <= endX;
         const amp = Math.min(1, peaks[i] * gainVis);
-        const bh = Math.max(2, amp * (h - 10));
-        ctx.fillStyle = tr.muted
+        const bh = Math.max(2, amp * (h - 8));
+        ctx.fillStyle = muted
           ? "rgba(148, 163, 184, 0.2)"
           : inSel ? col.stroke : "rgba(148, 163, 184, 0.35)";
         ctx.fillRect(x, (h - bh) / 2, Math.max(1.2, barW - 0.8), bh);
       }
     }
 
-    // Segment Mute Red Overlays
+    // Segment Mute (0% red) & Ducking (>0% amber with % label!)
     for (const seg of state.muteSegments) {
-      if (seg.track !== null && seg.track !== tr.index) continue;
+      if (trackFilterIdx !== null && seg.track !== null && seg.track !== trackFilterIdx) continue;
       const sx = (seg.start / total) * w;
       const ex = (seg.end / total) * w;
       if (ex <= sx) continue;
-      ctx.fillStyle = "rgba(239, 68, 68, 0.34)";
+      const sv = typeof seg.volume === "number" ? seg.volume : 0;
+      const isFullMute = sv <= 0.005;
+      ctx.fillStyle = isFullMute ? "rgba(239, 68, 68, 0.34)" : "rgba(245, 158, 11, 0.28)";
       ctx.fillRect(sx, 0, ex - sx, h);
-      ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+      ctx.strokeStyle = isFullMute ? "rgba(239, 68, 68, 0.85)" : "rgba(245, 158, 11, 0.9)";
       ctx.strokeRect(sx + 0.5, 0.5, ex - sx - 1, h - 1);
+      if (ex - sx >= 28) {
+        ctx.fillStyle = "#fff";
+        ctx.font = "600 9px Consolas, monospace";
+        ctx.fillText(isFullMute ? "MUTE" : `${Math.round(sv * 100)}%`, sx + 4, 11);
+      }
     }
   }
 
+  function drawTrackWaveform(tr) {
+    const col = TRACK_COLORS[tr.index % TRACK_COLORS.length];
+    drawWaveformOnCanvas($(`waveCanvas_${tr.index}`), tr.peaks, col, tr.volume, tr.muted, tr.index);
+  }
+
   function redrawAllWaveforms() {
-    for (const tr of state.trackMix) drawTrackWaveform(tr);
+    for (const tr of state.trackMix) {
+      if (!tr.hidden) drawTrackWaveform(tr);
+    }
+    if (state.groupedAudioMixer) {
+      for (const grp of AUDIO_GROUPS) {
+        const gCanvas = $(`waveGroupCanvas_${grp.id}`);
+        if (!gCanvas) continue;
+        const members = state.trackMix.filter((t) => !t.hidden && (t.group || classifyTrackGroup(t.title)) === grp.id);
+        if (!members.length) continue;
+        const allMuted = members.every((m) => m.muted);
+        const avgVol = members.reduce((a, m) => a + m.volume, 0) / members.length;
+        // Combine max peak envelope across group members
+        const withPeaks = members.filter((m) => m.peaks && m.peaks.length);
+        let merged = null;
+        if (withPeaks.length) {
+          const len = withPeaks[0].peaks.length;
+          merged = new Array(len).fill(0);
+          for (const m of withPeaks) {
+            if (m.muted) continue;
+            for (let k = 0; k < len; k++) merged[k] = Math.max(merged[k], m.peaks[k] || 0);
+          }
+        }
+        drawWaveformOnCanvas(gCanvas, merged, grp.color, avgVol, allMuted, null);
+      }
+    }
   }
 
   function updateTimelineUI() {
@@ -1598,14 +1860,20 @@
   });
   $("cropBox").addEventListener("pointerup", () => { cropDrag = false; });
 
-  // Segment Mutes
+  // Segment Mutes & Partial Ducking (0% Mute OR 15%/25%/40%/60%/75% Attenuation)
   function addMuteSegment() {
     if (!state.activeClip) return;
     const total = getClipDuration();
     const cur = video.currentTime || state.trimStart;
     const s = Math.max(state.trimStart, Math.min(cur, total - 0.5));
     const e = Math.min(state.trimEnd, s + 3.0);
-    state.muteSegments.push({ id: Math.random().toString(36).slice(2, 8), start: Number(s.toFixed(1)), end: Number(Math.max(e, s + 0.5).toFixed(1)), track: null });
+    state.muteSegments.push({
+      id: Math.random().toString(36).slice(2, 8),
+      start: Number(s.toFixed(1)),
+      end: Number(Math.max(e, s + 0.5).toFixed(1)),
+      track: null,
+      volume: 0.25, // default gentle ducking 25%; user can set 0% for full mute
+    });
     renderMuteSegments();
     updateTimelineUI();
     applyLiveAudioGains();
@@ -1617,20 +1885,34 @@
     list.innerHTML = "";
     bar.classList.toggle("hidden", state.muteSegments.length === 0);
     for (const seg of state.muteSegments) {
+      if (typeof seg.volume !== "number") seg.volume = 0.0;
       const pill = document.createElement("div");
       pill.className = "mute-pill";
       const opts = [`<option value="all">Wszystkie</option>`]
         .concat(state.trackMix.map((t) => `<option value="${t.index}">${t.title}</option>`))
         .join("");
+      const duckOpts = [
+        [0, "0% (Wycisz)"],
+        [0.15, "15% (Mocno cicho)"],
+        [0.25, "25% (Przycisz)"],
+        [0.4, "40% (Tło)"],
+        [0.6, "60% (Lekko ciszej)"],
+        [0.75, "75%"],
+      ].map(([v, lbl]) => `<option value="${v}">${lbl}</option>`).join("");
+
       pill.innerHTML = `
         <input type="number" step="0.1" value="${seg.start}" data-f="start" />
         <span>–</span>
         <input type="number" step="0.1" value="${seg.end}" data-f="end" />
-        <select>${opts}</select>
-        <button type="button">✕</button>
+        <select class="track-sel">${opts}</select>
+        <select class="duck-select" title="Poziom głośności w tym fragmencie">${duckOpts}</select>
+        <button type="button" title="Usuń fragment">✕</button>
       `;
-      const sel = pill.querySelector("select");
+      const sel = pill.querySelector(".track-sel");
+      const duckSel = pill.querySelector(".duck-select");
       sel.value = seg.track === null ? "all" : String(seg.track);
+      duckSel.value = String(seg.volume);
+
       pill.querySelector('[data-f="start"]').addEventListener("change", (e) => {
         seg.start = Math.max(0, parseFloat(e.target.value) || 0);
         if (seg.end <= seg.start) seg.end = Number((seg.start + 0.5).toFixed(1));
@@ -1644,7 +1926,12 @@
         seg.track = sel.value === "all" ? null : parseInt(sel.value, 10);
         updateTimelineUI(); applyLiveAudioGains();
       });
+      duckSel.addEventListener("change", () => {
+        seg.volume = parseFloat(duckSel.value);
+        updateTimelineUI(); applyLiveAudioGains();
+      });
       pill.querySelector("button").addEventListener("click", () => {
+        pushUndo();
         state.muteSegments = state.muteSegments.filter((x) => x.id !== seg.id);
         renderMuteSegments(); updateTimelineUI(); applyLiveAudioGains();
       });
@@ -1679,8 +1966,8 @@
       aspect_ratio: state.aspectRatio,
       crop_x: Number(state.cropX.toFixed(3)),
       mute_audio: false,
-      track_mix: state.trackMix.map((t) => ({ index: t.index, title: t.title, volume: t.volume, muted: t.muted, denoise: Boolean(t.denoise) })),
-      mute_segments: state.muteSegments.map((s) => ({ start: s.start, end: s.end, track: s.track })),
+      track_mix: state.trackMix.map((t) => ({ index: t.index, title: t.title, volume: t.volume, muted: Boolean(t.muted || t.hidden), denoise: Boolean(t.denoise) })),
+      mute_segments: state.muteSegments.map((s) => ({ start: s.start, end: s.end, track: s.track, volume: typeof s.volume === "number" ? s.volume : 0.0 })),
       max_height: rVal === "auto" ? null : parseInt(rVal, 10),
       max_fps: fVal === "auto" ? null : parseInt(fVal, 10),
       copy_to_clipboard: $("optCopyClipboard").checked,
@@ -2003,13 +2290,196 @@
     try {
       const r = await api("/api/clips/lossless-trim", {
         method: "POST",
-        body: JSON.stringify({ clip_id: state.activeClip.id, start: state.trimStart, end: state.trimEnd, delete_original: delOrig }),
+        body: JSON.stringify({
+          clip_id: state.activeClip.id,
+          start: state.trimStart,
+          end: state.trimEnd,
+          keep_segments: state.keepSegments.length > 1 ? state.keepSegments : null,
+          delete_original: delOrig,
+        }),
       });
       await loadLibrary(true);
       toast(`Bezstratnie przycięto w ${r.elapsed_sec}s (${r.size_mb} MB)${delOrig ? " — oryginał przeniesiony do Kosza" : ""}`, "success");
       if (delOrig) setView("gallery");
     } catch (e) { toast(e.message, "error"); }
     finally { $("btnLosslessTrim").disabled = false; }
+  });
+
+  // Hover-Resizable NLE Timeline Splitter
+  (() => {
+    const splitter = $("nleResizeSplitter");
+    const bottom = $("nleBottom");
+    if (!splitter || !bottom) return;
+    let dragging = false, startY = 0, startH = 0;
+
+    splitter.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      dragging = true;
+      startY = e.clientY;
+      startH = bottom.getBoundingClientRect().height;
+      splitter.classList.add("dragging");
+      splitter.setPointerCapture(e.pointerId);
+    });
+    splitter.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dy = startY - e.clientY;
+      const maxH = Math.round(window.innerHeight * 0.72);
+      const nextH = Math.min(maxH, Math.max(150, startH + dy));
+      bottom.style.height = `${nextH}px`;
+      bottom.style.maxHeight = `${nextH}px`;
+      redrawAllWaveforms();
+    });
+    splitter.addEventListener("pointerup", () => {
+      dragging = false;
+      splitter.classList.remove("dragging");
+      redrawAllWaveforms();
+    });
+    splitter.addEventListener("dblclick", () => {
+      bottom.style.height = "";
+      bottom.style.maxHeight = "";
+      requestAnimationFrame(() => redrawAllWaveforms());
+    });
+  })();
+
+  // Grouped Mixer, Track Height & Restore Hidden Tracks buttons
+  $("btnToggleGroupedMixer")?.addEventListener("click", () => {
+    state.groupedAudioMixer = !state.groupedAudioMixer;
+    $("btnToggleGroupedMixer").classList.toggle("active", state.groupedAudioMixer);
+    if ($("cfgGroupedAudioMixer")) $("cfgGroupedAudioMixer").checked = state.groupedAudioMixer;
+    updateConfig({ grouped_audio_mixer: state.groupedAudioMixer });
+    renderAudioLanes();
+    toast(state.groupedAudioMixer ? "Widok uproszczony: Game / Chat / Mic (kliknij ▸ aby rozwinąć apki)" : "Widok szczegółowy: wszystkie ścieżki osobno");
+  });
+
+  $("btnCycleTrackHeight")?.addEventListener("click", () => {
+    const order = ["compact", "normal", "tall"];
+    const next = order[(order.indexOf(state.trackHeightMode) + 1) % order.length];
+    state.trackHeightMode = next;
+    renderAudioLanes();
+    toast(`Wysokość ścieżek: ${next === "compact" ? "Kompaktowe" : next === "tall" ? "Duże" : "Standardowe"}`);
+  });
+
+  $("btnRestoreHiddenTracks")?.addEventListener("click", () => {
+    pushUndo();
+    for (const tr of state.trackMix) {
+      if (tr.hidden) { tr.hidden = false; tr.muted = false; }
+    }
+    renderAudioLanes();
+    applyLiveAudioGains();
+    toast("Przywrócono ukryte ścieżki audio", "success");
+  });
+
+  // ==================== INTERACTIVE STORAGE QUOTA CLEANUP PROPOSAL ====================
+  async function checkStorageQuota() {
+    try {
+      const st = await api("/api/storage/status");
+      applyStorageQuotaUI(st);
+    } catch {}
+  }
+
+  function applyStorageQuotaUI(st) {
+    state.storageStatus = st;
+    const banner = $("sidebarQuotaBanner");
+    const sum = $("cfgStorageSummary");
+    const usedGb = (st.total_bytes / (1024 * 1024 * 1024)).toFixed(2);
+    if (sum) {
+      sum.textContent = st.quota_gb > 0
+        ? `Zajęte przez nagrania: ${usedGb} GB / ${st.quota_gb} GB${st.exceeded ? " (przekroczono limit!)" : ""}`
+        : `Zajęte przez nagrania: ${usedGb} GB (brak limitu)`;
+    }
+    if (banner) {
+      const show = Boolean(st.exceeded && (st.suggestions || []).length > 0 && (state.status?.storage_quota_mode || "ask") === "ask");
+      banner.classList.toggle("hidden", !show);
+      if (show && $("sidebarQuotaTitle")) {
+        $("sidebarQuotaTitle").textContent = `Limit dysku: ${usedGb} / ${st.quota_gb} GB`;
+      }
+    }
+  }
+
+  function openStorageCleanupModal() {
+    const st = state.storageStatus;
+    if (!st || !(st.suggestions || []).length) {
+      toast("Brak klipów przekraczających limit miejsca na dysku.", "success");
+      return;
+    }
+    state.cleanupSelectedIds = new Set(st.suggestions.map((c) => c.id));
+    renderCleanupModalList();
+    openModal("storageCleanupModal");
+  }
+
+  function renderCleanupModalList() {
+    const st = state.storageStatus;
+    if (!st) return;
+    const listEl = $("cleanupSuggestionsList");
+    listEl.innerHTML = "";
+
+    const usedGb = st.total_bytes / (1024 * 1024 * 1024);
+    let selBytes = 0;
+    for (const c of st.suggestions || []) {
+      if (state.cleanupSelectedIds.has(c.id)) selBytes += c.size || 0;
+    }
+    const afterGb = Math.max(0, (st.total_bytes - selBytes) / (1024 * 1024 * 1024));
+    $("cleanupUsageHeading").textContent = `Zajętość nagrań: ${usedGb.toFixed(2)} GB / ${st.quota_gb} GB`;
+    $("cleanupProjectedLabel").textContent = `Po czyszczeniu: ${afterGb.toFixed(2)} GB`;
+    const confirmBtn = $("btnConfirmStorageCleanup");
+    confirmBtn.disabled = state.cleanupSelectedIds.size === 0;
+    confirmBtn.textContent = state.cleanupSelectedIds.size > 0
+      ? `Przenieś zaznaczone (${state.cleanupSelectedIds.size}) do Kosza — zwolnisz ${fmtBytes(selBytes)}`
+      : "Nie zaznaczono żadnych klipów";
+
+    for (const c of st.suggestions || []) {
+      const checked = state.cleanupSelectedIds.has(c.id);
+      const row = document.createElement("div");
+      row.className = "cleanup-item";
+      row.innerHTML = `
+        <input type="checkbox" ${checked ? "checked" : ""} />
+        <img class="cleanup-thumb" src="/api/clips/${c.id}/thumb" alt="" />
+        <div class="cleanup-meta">
+          <strong></strong>
+          <span>${c.game_name} • ${fmtDateShort(c.mtime)} • ${fmtMinSec(c.duration)} • ${fmtBytes(c.size)}</span>
+        </div>
+        <div class="cleanup-item-actions">
+          <button class="btn-secondary btn-xs btn-keep-fav" type="button" title="Dodaj do Ulubionych — ten klip nigdy nie zostanie zaproponowany do usunięcia">⭐ Zachowaj</button>
+          <button class="btn-secondary btn-xs btn-open-cl" type="button">Podgląd</button>
+        </div>
+      `;
+      row.querySelector("strong").textContent = c.title;
+      row.querySelector("input").addEventListener("change", (e) => {
+        if (e.target.checked) state.cleanupSelectedIds.add(c.id);
+        else state.cleanupSelectedIds.delete(c.id);
+        renderCleanupModalList();
+      });
+      row.querySelector(".btn-keep-fav").addEventListener("click", async () => {
+        await api(`/api/clips/${c.id}/meta`, { method: "PATCH", body: JSON.stringify({ favorite: true }) });
+        state.cleanupSelectedIds.delete(c.id);
+        st.suggestions = st.suggestions.filter((x) => x.id !== c.id);
+        renderCleanupModalList();
+        await loadLibrary(true);
+        toast(`Dodano do Ulubionych — klip „${c.title}” jest bezpieczny`, "success");
+      });
+      row.querySelector(".btn-open-cl").addEventListener("click", () => {
+        closeModal("storageCleanupModal");
+        openClipById(c.id);
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  $("btnOpenStorageCleanup")?.addEventListener("click", openStorageCleanupModal);
+  $("btnCheckStorageNow")?.addEventListener("click", async () => {
+    await checkStorageQuota();
+    openStorageCleanupModal();
+  });
+  $("btnConfirmStorageCleanup")?.addEventListener("click", async () => {
+    const ids = Array.from(state.cleanupSelectedIds);
+    if (!ids.length) return;
+    try {
+      const r = await api("/api/clips/bulk-delete", { method: "POST", body: JSON.stringify({ clip_ids: ids }) });
+      closeModal("storageCleanupModal");
+      await loadLibrary(true);
+      await checkStorageQuota();
+      toast(`Przeniesiono ${r.deleted} klipów do Kosza Windows`, "success");
+    } catch (e) { toast(e.message, "error"); }
   });
 
   document.querySelectorAll(".chip-xs").forEach((b) => {
@@ -2189,16 +2659,53 @@
   $("cfgStartMinimized").addEventListener("change", (e) => updateConfig({ start_minimized_replay: e.target.checked }));
   $("cfgPreferNvenc").addEventListener("change", (e) => updateConfig({ prefer_nvenc: e.target.checked }));
   $("cfgPauseDrmPrivacy")?.addEventListener("change", (e) => updateConfig({ recorder: { pause_on_drm_privacy: e.target.checked } }));
-  $("cfgRamBuffer")?.addEventListener("change", (e) => {
-    if ($("recRamBuffer")) $("recRamBuffer").checked = e.target.checked;
-    updateConfig({ recorder: { ram_buffer: e.target.checked } });
+  $("cfgDrmCustom")?.addEventListener("change", (e) => updateConfig({ recorder: { drm_custom_keywords: e.target.value } }));
+  $("cfgDrmExcluded")?.addEventListener("change", (e) => updateConfig({ recorder: { drm_excluded_keywords: e.target.value } }));
+  $("cfgBufferStorageMode")?.addEventListener("change", (e) => {
+    state.bufferStorageMode = e.target.value;
+    if ($("recBufferStorageMode")) $("recBufferStorageMode").value = e.target.value;
+    updateBufferEstimateUI();
+    updateConfig({ recorder: { buffer_storage_mode: e.target.value, ram_buffer: e.target.value !== "disk" } });
+  });
+  $("recBufferStorageMode")?.addEventListener("change", (e) => {
+    state.bufferStorageMode = e.target.value;
+    if ($("cfgBufferStorageMode")) $("cfgBufferStorageMode").value = e.target.value;
+    updateBufferEstimateUI();
+    updateConfig({ recorder: { buffer_storage_mode: e.target.value, ram_buffer: e.target.value !== "disk" } });
+  });
+  $("cfgRamLimitMb")?.addEventListener("change", (e) => {
+    state.ramBufferLimitMb = parseInt(e.target.value, 10) || 512;
+    updateBufferEstimateUI();
+    updateConfig({ recorder: { ram_buffer_limit_mb: state.ramBufferLimitMb } });
+  });
+  $("btnPickBufferDir")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/recorder/pick-buffer-dir", { method: "POST" });
+      if (r.ok) {
+        if ($("cfgDiskBufferDir")) $("cfgDiskBufferDir").textContent = r.path;
+        toast(`Ustawiono folder bufora dyskowego: ${r.path}`, "success");
+      }
+    } catch (e) { toast(e.message, "error"); }
+  });
+  $("cfgGroupedAudioMixer")?.addEventListener("change", (e) => {
+    state.groupedAudioMixer = e.target.checked;
+    if ($("btnToggleGroupedMixer")) $("btnToggleGroupedMixer").classList.toggle("active", state.groupedAudioMixer);
+    updateConfig({ grouped_audio_mixer: e.target.checked });
+    if (state.view === "editor") renderAudioLanes();
   });
   $("cfgAutoDetectGame")?.addEventListener("change", (e) => updateConfig({ recorder: { auto_detect_game_name: e.target.checked } }));
   $("cfgAutoRecordGames")?.addEventListener("change", (e) => updateConfig({ recorder: { auto_record_games_only: e.target.checked } }));
   $("cfgDynamicAudio")?.addEventListener("change", (e) => updateConfig({ recorder: { dynamic_audio_refresh: e.target.checked } }));
   $("cfgHdrTonemap")?.addEventListener("change", (e) => updateConfig({ recorder: { hdr_tonemap: e.target.checked } }));
   $("cfgInGameIndicator")?.addEventListener("change", (e) => updateConfig({ recorder: { in_game_indicator: e.target.checked } }));
-  $("cfgStorageQuota")?.addEventListener("change", (e) => updateConfig({ storage_quota_gb: parseInt(e.target.value, 10) || 0 }));
+  $("cfgStorageQuota")?.addEventListener("change", async (e) => {
+    await updateConfig({ storage_quota_gb: parseInt(e.target.value, 10) || 0 });
+    await checkStorageQuota();
+  });
+  $("cfgStorageQuotaMode")?.addEventListener("change", async (e) => {
+    await updateConfig({ storage_quota_mode: e.target.value });
+    await checkStorageQuota();
+  });
   $("cfgSecondarySec")?.addEventListener("change", (e) => updateConfig({ recorder: { secondary_buffer_seconds: parseInt(e.target.value, 10) || 30 } }));
   $("btnTestToast").addEventListener("click", () => api("/api/toast/test", { method: "POST" }).catch(() => {}));
   $("btnTestSound").addEventListener("click", () => api("/api/sound/test", { method: "POST" }).catch(() => {}));

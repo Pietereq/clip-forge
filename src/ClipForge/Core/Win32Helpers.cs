@@ -325,16 +325,31 @@ public static class Win32Helpers
         "EpicGamesLauncher", "RiotClientUx", "Battle.net"
     };
 
-    public static bool IsDrmOrPrivateWindow(ForegroundAppInfo? info, out string reason)
+    public static bool IsDrmOrPrivateWindow(ForegroundAppInfo? info, out string reason, string customKeywords = "", string excludedKeywords = "")
     {
         reason = "";
         if (info == null) return false;
+
+        var excluded = string.IsNullOrWhiteSpace(excludedKeywords)
+            ? Array.Empty<string>()
+            : excludedKeywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => x.ToLowerInvariant()).ToArray();
+
+        string lowProc = info.ProcessName.ToLowerInvariant();
+        string lowTitle = info.WindowTitle.ToLowerInvariant();
+
+        foreach (var ex in excluded)
+        {
+            if (!string.IsNullOrEmpty(ex) && (lowProc.Contains(ex) || lowTitle.Contains(ex)))
+                return false;
+        }
+
         if (DrmProcessNames.Contains(info.ProcessName))
         {
             reason = info.ProcessName;
             return true;
         }
-        string lowTitle = info.WindowTitle.ToLowerInvariant();
+
         foreach (var kw in DrmTitleKeywords)
         {
             if (lowTitle.Contains(kw))
@@ -343,6 +358,20 @@ public static class Win32Helpers
                 return true;
             }
         }
+
+        if (!string.IsNullOrWhiteSpace(customKeywords))
+        {
+            foreach (var raw in customKeywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string kw = raw.ToLowerInvariant();
+                if (kw.Length >= 2 && (lowTitle.Contains(kw) || lowProc.Contains(kw)))
+                {
+                    reason = raw.ToUpperInvariant();
+                    return true;
+                }
+            }
+        }
+
         return false;
     }
 

@@ -16,6 +16,9 @@ public sealed class RecorderConfig
     [JsonPropertyName("video_codec")] public string VideoCodec { get; set; } = "h264"; // "h264" | "hevc" | "av1"
     [JsonPropertyName("buffer_seconds")] public int BufferSeconds { get; set; } = 60;
     [JsonPropertyName("ram_buffer")] public bool RamBuffer { get; set; } = true;
+    [JsonPropertyName("buffer_storage_mode")] public string BufferStorageMode { get; set; } = "auto"; // "auto" | "ram" | "disk"
+    [JsonPropertyName("ram_buffer_limit_mb")] public int RamBufferLimitMb { get; set; } = 512;
+    [JsonPropertyName("disk_buffer_dir")] public string DiskBufferDir { get; set; } = "";
     [JsonPropertyName("hotkey")] public string Hotkey { get; set; } = "Alt+F10";
     [JsonPropertyName("secondary_hotkey")] public string SecondaryHotkey { get; set; } = "Alt+F9";
     [JsonPropertyName("secondary_buffer_seconds")] public int SecondaryBufferSeconds { get; set; } = 30;
@@ -29,6 +32,8 @@ public sealed class RecorderConfig
     [JsonPropertyName("auto_detect_game_name")] public bool AutoDetectGameName { get; set; } = true;
     [JsonPropertyName("auto_record_games_only")] public bool AutoRecordGamesOnly { get; set; } = false;
     [JsonPropertyName("pause_on_drm_privacy")] public bool PauseOnDrmPrivacy { get; set; } = true;
+    [JsonPropertyName("drm_custom_keywords")] public string DrmCustomKeywords { get; set; } = "";
+    [JsonPropertyName("drm_excluded_keywords")] public string DrmExcludedKeywords { get; set; } = "";
     [JsonPropertyName("hdr_tonemap")] public bool HdrTonemap { get; set; } = false;
     [JsonPropertyName("in_game_indicator")] public bool InGameIndicator { get; set; } = false;
 }
@@ -41,6 +46,8 @@ public sealed class AppConfig
     [JsonPropertyName("default_target_mb")] public double DefaultTargetMb { get; set; } = 10.0;
     [JsonPropertyName("default_export_codec")] public string DefaultExportCodec { get; set; } = "h264";
     [JsonPropertyName("storage_quota_gb")] public int StorageQuotaGb { get; set; } = 0; // 0 = unlimited
+    [JsonPropertyName("storage_quota_mode")] public string StorageQuotaMode { get; set; } = "ask"; // "ask" | "auto"
+    [JsonPropertyName("grouped_audio_mixer")] public bool GroupedAudioMixer { get; set; } = true;
     [JsonPropertyName("prefer_nvenc")] public bool PreferNvenc { get; set; } = true;
     [JsonPropertyName("auto_copy_clipboard")] public bool AutoCopyClipboard { get; set; } = true;
     [JsonPropertyName("toast_notifications")] public bool ToastNotifications { get; set; } = true;
