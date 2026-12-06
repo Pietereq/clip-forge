@@ -1510,3 +1510,22 @@ html, body {
   gap: 6px;
   flex-shrink: 0;
 }
+
+.cache-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+.cache-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cache-box-head strong {
+  display: block;
+  font-size: 12.5px;
+  margin-bottom: 2px;
+}

@@ -357,6 +357,8 @@
       if ($("cfgDiskBufferDir")) $("cfgDiskBufferDir").textContent = rc.disk_buffer_dir || "Domyślny";
       if ($("cfgGroupedAudioMixer")) $("cfgGroupedAudioMixer").checked = state.groupedAudioMixer;
       if ($("btnToggleGroupedMixer")) $("btnToggleGroupedMixer").classList.toggle("active", state.groupedAudioMixer);
+      if ($("cfgAudioCodec")) $("cfgAudioCodec").value = rc.audio_codec || "opus";
+      if ($("cfgStripSilentTracks")) $("cfgStripSilentTracks").checked = rc.strip_silent_tracks !== false;
       if ($("cfgAutoDetectGame")) $("cfgAutoDetectGame").checked = rc.auto_detect_game_name !== false;
       if ($("cfgAutoRecordGames")) $("cfgAutoRecordGames").checked = Boolean(rc.auto_record_games_only);
       if ($("cfgDynamicAudio")) $("cfgDynamicAudio").checked = rc.dynamic_audio_refresh !== false;
@@ -373,6 +375,7 @@
       renderWatchedFolders();
       if (s.recorder_state) updateRecorderUI(s.recorder_state);
       checkStorageQuota();
+      loadCacheStats();
     } catch (e) { console.error(e); }
   }
 
@@ -704,12 +707,12 @@
       // Settings
       if (cfg.resolution) $("recResolution").value = cfg.resolution;
       if (cfg.fps) $("recFps").value = String(cfg.fps);
-      if (cfg.video_codec && $("recVideoCodec")) $("recVideoCodec").value = cfg.video_codec;
+      if ($("recVideoCodec")) $("recVideoCodec").value = cfg.video_codec || "auto";
       state.bufferStorageMode = cfg.buffer_storage_mode || (cfg.ram_buffer === false ? "disk" : "auto");
       state.ramBufferLimitMb = cfg.ram_buffer_limit_mb || 512;
       if ($("recBufferStorageMode")) $("recBufferStorageMode").value = state.bufferStorageMode;
       setHotkeyUI(cfg.hotkey || state.hotkey || "Alt+F10", "primary");
-      setRecQuality(cfg.quality || "very_high");
+      setRecQuality(cfg.quality || "high");
       setRecBufferSec(cfg.buffer_seconds || 60);
       updateBufferEstimateUI();
 
@@ -854,12 +857,16 @@
     }
   }
 
-  const QUALITY_KBPS = { low: 4000, medium: 8000, high: 15000, very_high: 24000, ultra: 40000 };
+  const QUALITY_KBPS_H264 = { low: 4000, medium: 7000, high: 10000, very_high: 16000, ultra: 28000 };
+  const QUALITY_KBPS_MODERN = { low: 2800, medium: 4500, high: 6500, very_high: 10000, ultra: 18000 };
 
   function updateBufferEstimateUI() {
     const badge = $("recBufferEstBadge");
     if (!badge) return;
-    const kbps = (QUALITY_KBPS[state.recQuality] || 24000) + 512;
+    const vc = $("recVideoCodec")?.value || "auto";
+    const isModern = vc === "av1" || vc === "hevc" || (vc === "auto" && (state.status?.av1_nvenc_available || state.status?.hevc_nvenc_available));
+    const tbl = isModern ? QUALITY_KBPS_MODERN : QUALITY_KBPS_H264;
+    const kbps = (tbl[state.recQuality] || tbl.high) + 160;
     const mb = Math.round((kbps * (state.recBufferSec || 60)) / 8192);
     const mode = $("recBufferStorageMode")?.value || state.bufferStorageMode || "auto";
     const lim = state.ramBufferLimitMb || 512;
@@ -870,7 +877,7 @@
     badge.classList.toggle("warn", useRam && mb > 950);
     badge.title = useRam && mb > 950
       ? "Wysokie zużycie pamięci RAM — przy 16 GB RAM zalecany jest tryb Auto lub Dysk"
-      : `Szacowany rozmiar bufora Replay: ${szTxt} (${whereTxt})`;
+      : `Szacowany rozmiar klipu/bufora: ${szTxt} (${whereTxt}, ${isModern ? "AV1/HEVC + Opus" : "H.264"})`;
   }
 
   function setRecQuality(q) {
@@ -902,7 +909,9 @@
       window_hwnd: state.selectedWindowHwnd,
       resolution: $("recResolution").value,
       fps: parseInt($("recFps").value, 10),
-      video_codec: $("recVideoCodec")?.value || "h264",
+      video_codec: $("recVideoCodec")?.value || "auto",
+      audio_codec: $("cfgAudioCodec")?.value || "opus",
+      strip_silent_tracks: $("cfgStripSilentTracks") ? $("cfgStripSilentTracks").checked : true,
       buffer_storage_mode: bMode,
       ram_buffer: bMode !== "disk",
       quality: state.recQuality,
@@ -2218,6 +2227,22 @@
       toast(`Zaktualizowano folder dla ${ids.length} klipów`, "success");
     } catch (err) { toast(err.message, "error"); }
   });
+  $("btnBulkOptimize")?.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedClipIds);
+    if (!ids.length) return;
+    toast(`Optymalizacja ${ids.length} klipów do AV1/HEVC + Opus (zachowanie osobnych ścieżek)...`);
+    $("btnBulkOptimize").disabled = true;
+    try {
+      const r = await api("/api/clips/optimize", { method: "POST", body: JSON.stringify({ clip_ids: ids, delete_original: true }) });
+      state.selectedClipIds.clear();
+      await loadLibrary(true);
+      await loadCacheStats();
+      toast(r.optimized > 0
+        ? `Zoptymalizowano ${r.optimized} klipów (${r.old_mb} MB → ${r.new_mb} MB, oszczędzono ${r.saved_mb} MB!)`
+        : "Wybrane klipy są już dobrze skompresowane", "success");
+    } catch (e) { toast(`Błąd optymalizacji: ${e.message}`, "error"); }
+    finally { $("btnBulkOptimize").disabled = false; }
+  });
   $("btnBulkMerge")?.addEventListener("click", async () => {
     const ids = Array.from(state.selectedClipIds);
     if (ids.length < 2) return;
@@ -2464,6 +2489,37 @@
       listEl.appendChild(row);
     }
   }
+
+  // Cache & Disk Breakdown
+  async function loadCacheStats() {
+    try {
+      const st = await api("/api/cache/stats");
+      const el = $("cfgCacheBreakdown");
+      const btn = $("btnClearSafeCache");
+      if (el) {
+        el.textContent = `Nagrania: ${fmtBytes(st.recordings_bytes)} • Eksporty: ${fmtBytes(st.exports_bytes)} • Cache ścieżek: ${fmtBytes(st.cache_tracks_bytes)} • Bufor/tmp: ${fmtBytes(st.cache_buffer_bytes + st.cache_frames_bytes)}`;
+      }
+      if (btn) {
+        btn.textContent = st.cache_clearable_bytes > 1024 * 1024
+          ? `Wyczyść cache (${fmtBytes(st.cache_clearable_bytes)})`
+          : "Wyczyść cache";
+      }
+    } catch {}
+  }
+
+  $("btnClearSafeCache")?.addEventListener("click", async () => {
+    $("btnClearSafeCache").disabled = true;
+    try {
+      const r = await api("/api/cache/clear", { method: "POST" });
+      await loadCacheStats();
+      toast(`Wyczyszczono pliki tymczasowe — zwolniono ${r.freed_mb} MB (nagrania nietknięte)`, "success");
+    } catch (e) { toast(e.message, "error"); }
+    finally { $("btnClearSafeCache").disabled = false; }
+  });
+
+  $("recVideoCodec")?.addEventListener("change", updateBufferEstimateUI);
+  $("cfgAudioCodec")?.addEventListener("change", (e) => updateConfig({ recorder: { audio_codec: e.target.value } }));
+  $("cfgStripSilentTracks")?.addEventListener("change", (e) => updateConfig({ recorder: { strip_silent_tracks: e.target.checked } }));
 
   $("btnOpenStorageCleanup")?.addEventListener("click", openStorageCleanupModal);
   $("btnCheckStorageNow")?.addEventListener("click", async () => {
@@ -2932,6 +2988,14 @@
         renderHistory();
         $("historyCount").textContent = String(state.history.length);
         toast(`Gotowe (${data.export.size_mb} MB w ${data.export.elapsed_sec}s) — wklej Ctrl+V na Discordzie!`, "success");
+      } else if (act === "optimize") {
+        toast(`Optymalizacja „${clip.title}” (AV1/HEVC + Opus, osobne ścieżki)...`);
+        const r = await api("/api/clips/optimize", { method: "POST", body: JSON.stringify({ clip_id: clip.id, delete_original: true }) });
+        await loadLibrary(true);
+        await loadCacheStats();
+        toast(r.optimized > 0
+          ? `Zaoszczędzono ${r.saved_mb} MB (${r.old_mb} MB → ${r.new_mb} MB, ${r.encoder})`
+          : `Klip „${clip.title}” jest już zoptymalizowany`, "success");
       } else if (act === "copy_orig") {
         await api("/api/clipboard/copy", { method: "POST", body: JSON.stringify({ path: clip.path }) });
         toast("Skopiowano plik do schowka (Ctrl+V)", "success");

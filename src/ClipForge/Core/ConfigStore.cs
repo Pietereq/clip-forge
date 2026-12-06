@@ -12,8 +12,10 @@ public sealed class RecorderConfig
     [JsonPropertyName("window_hwnd")] public long WindowHwnd { get; set; } = 0;
     [JsonPropertyName("resolution")] public string Resolution { get; set; } = "1080p";
     [JsonPropertyName("fps")] public int Fps { get; set; } = 60;
-    [JsonPropertyName("quality")] public string Quality { get; set; } = "very_high";
-    [JsonPropertyName("video_codec")] public string VideoCodec { get; set; } = "h264"; // "h264" | "hevc" | "av1"
+    [JsonPropertyName("quality")] public string Quality { get; set; } = "high";
+    [JsonPropertyName("video_codec")] public string VideoCodec { get; set; } = "auto"; // "auto" (AV1/HEVC/H264) | "av1" | "hevc" | "h264"
+    [JsonPropertyName("audio_codec")] public string AudioCodec { get; set; } = "opus"; // "opus" (96k VBR, ~0k on silence) | "aac" (128k)
+    [JsonPropertyName("strip_silent_tracks")] public bool StripSilentTracks { get; set; } = true;
     [JsonPropertyName("buffer_seconds")] public int BufferSeconds { get; set; } = 60;
     [JsonPropertyName("ram_buffer")] public bool RamBuffer { get; set; } = true;
     [JsonPropertyName("buffer_storage_mode")] public string BufferStorageMode { get; set; } = "auto"; // "auto" | "ram" | "disk"

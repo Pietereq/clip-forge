@@ -713,6 +713,82 @@ public static class CompressorEngine
         return (Path.GetFullPath(outPath), outName, new FileInfo(outPath).Length, Math.Round(sw.Elapsed.TotalSeconds, 2));
     }
 
+    /// <summary>Re-encodes an existing heavy clip into compact AV1/HEVC + Opus VBR while preserving every active separate audio track & its title!</summary>
+    public static (string OutputPath, string Filename, long OldBytes, long NewBytes, string Encoder, int KeptTracks, int StrippedTracks, bool Skipped, double ElapsedSec) OptimizeClipInPlace(
+        string inputPath, bool preferNvenc = true, bool deleteOriginal = true, bool stripSilentTracks = true)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("Plik klipu nie istnieje", inputPath);
+        var sw = Stopwatch.StartNew();
+        long oldBytes = new FileInfo(inputPath).Length;
+
+        var meta = MediaEngine.ProbeVideo(inputPath, saveImmediately: false);
+        int trackCount = meta?.audio_tracks.Count ?? 0;
+        var activeTracks = stripSilentTracks && trackCount > 1
+            ? MediaEngine.DetectActiveAudioTrackIndices(inputPath, trackCount)
+            : Enumerable.Range(0, trackCount).ToList();
+        int stripped = Math.Max(0, trackCount - activeTracks.Count);
+
+        string encoder = preferNvenc && MediaEngine.IsEncoderAvailable("av1_nvenc") ? "av1_nvenc"
+            : preferNvenc && MediaEngine.IsEncoderAvailable("hevc_nvenc") ? "hevc_nvenc"
+            : preferNvenc && MediaEngine.IsNvencAvailable() ? "h264_nvenc"
+            : "libx264";
+
+        string dir = Path.GetDirectoryName(inputPath) ?? AppPaths.RecordingsDir;
+        string stem = Sanitize(Path.GetFileNameWithoutExtension(inputPath));
+        string outName = stem.EndsWith("_opt", StringComparison.OrdinalIgnoreCase)
+            ? $"{stem}_{DateTime.Now:HHmmss}.mkv"
+            : $"{stem}_opt.mkv";
+        string outPath = Path.Combine(dir, outName);
+
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath, "-map", "0:v:0" };
+        foreach (int idx in activeTracks) args.AddRange(new[] { "-map", $"0:a:{idx}" });
+
+        int srcBitrate = meta?.bitrate_kbps > 0 ? meta.bitrate_kbps : 12000;
+        int maxCapKbps = Math.Clamp((int)(srcBitrate * 0.65), 2200, 8500);
+
+        if (encoder == "av1_nvenc")
+            args.AddRange(new[] { "-c:v", "av1_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "32", "-b:v", "0", "-maxrate", $"{maxCapKbps}k", "-bufsize", $"{maxCapKbps * 2}k", "-pix_fmt", "yuv420p" });
+        else if (encoder == "hevc_nvenc")
+            args.AddRange(new[] { "-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "29", "-b:v", "0", "-maxrate", $"{maxCapKbps}k", "-bufsize", $"{maxCapKbps * 2}k", "-pix_fmt", "yuv420p" });
+        else if (encoder == "h264_nvenc")
+            args.AddRange(new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "26", "-b:v", "0", "-maxrate", $"{maxCapKbps}k", "-bufsize", $"{maxCapKbps * 2}k", "-pix_fmt", "yuv420p" });
+        else
+            args.AddRange(new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p" });
+
+        if (activeTracks.Count > 0)
+        {
+            args.AddRange(new[] { "-c:a", "libopus", "-b:a", "96k", "-vbr", "on" });
+            for (int k = 0; k < activeTracks.Count; k++)
+            {
+                string title = meta?.audio_tracks.FirstOrDefault(t => t.index == activeTracks[k])?.title ?? $"Ścieżka {k + 1}";
+                args.AddRange(new[] { $"-metadata:s:a:{k}", $"title={title}" });
+            }
+        }
+        args.Add(outPath);
+
+        var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(180_000);
+        if (p.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 4096)
+        {
+            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+            throw new InvalidOperationException("Błąd optymalizacji klipu: " + err.Trim());
+        }
+
+        long newBytes = new FileInfo(outPath).Length;
+        // Only keep optimized file if it meaningfully reduced size (at least 10% smaller)
+        if (newBytes >= (long)(oldBytes * 0.92))
+        {
+            try { File.Delete(outPath); } catch { }
+            return (inputPath, Path.GetFileName(inputPath), oldBytes, oldBytes, encoder, activeTracks.Count, stripped, true, Math.Round(sw.Elapsed.TotalSeconds, 2));
+        }
+
+        if (deleteOriginal) Win32Helpers.MoveToRecycleBin(inputPath);
+        return (Path.GetFullPath(outPath), outName, oldBytes, newBytes, encoder, activeTracks.Count, stripped, false, Math.Round(sw.Elapsed.TotalSeconds, 2));
+    }
+
     private static (bool Ok, string Err) ExecProgress(List<string> args, double dur, string outputPath, Action<double, string>? onProgress, string stage)
     {
         var psi = new ProcessStartInfo(AppPaths.FfmpegExe)

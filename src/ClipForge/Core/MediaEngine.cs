@@ -325,22 +325,45 @@ public static class MediaEngine
 
     public static string? EnsureAudioTrack(string path, string clipId, int trackIdx)
     {
-        string outFile = Path.Combine(AppPaths.TracksDir, $"{clipId}_a{trackIdx}.m4a");
+        // Support both .webm (native fast copy for Opus) and .m4a (native fast copy for AAC)
+        string webmFile = Path.Combine(AppPaths.TracksDir, $"{clipId}_a{trackIdx}.webm");
+        string m4aFile = Path.Combine(AppPaths.TracksDir, $"{clipId}_a{trackIdx}.m4a");
         try
         {
-            if (File.Exists(outFile) && new FileInfo(outFile).Length > 512 &&
-                File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(path))
-                return outFile;
+            var srcTime = File.GetLastWriteTimeUtc(path);
+            if (File.Exists(webmFile) && new FileInfo(webmFile).Length > 512 && File.GetLastWriteTimeUtc(webmFile) >= srcTime)
+            {
+                try { File.SetLastAccessTimeUtc(webmFile, DateTime.UtcNow); } catch { }
+                return webmFile;
+            }
+            if (File.Exists(m4aFile) && new FileInfo(m4aFile).Length > 512 && File.GetLastWriteTimeUtc(m4aFile) >= srcTime)
+            {
+                try { File.SetLastAccessTimeUtc(m4aFile, DateTime.UtcNow); } catch { }
+                return m4aFile;
+            }
         }
         catch { return null; }
 
-        // Fast stream copy first
-        if (RunExtractAudio(path, outFile, trackIdx, copy: true)) return outFile;
-        if (RunExtractAudio(path, outFile, trackIdx, copy: false)) return outFile;
-        return null;
+        Directory.CreateDirectory(AppPaths.TracksDir);
+        var meta = ProbeVideo(path, saveImmediately: false);
+        string codec = meta?.audio_tracks.FirstOrDefault(t => t.index == trackIdx)?.codec?.ToLowerInvariant() ?? "";
+
+        string? result = null;
+        if (codec.Contains("opus"))
+        {
+            if (RunExtractAudio(path, webmFile, trackIdx, copy: true, isWebm: true)) result = webmFile;
+        }
+        if (result == null)
+        {
+            if (RunExtractAudio(path, m4aFile, trackIdx, copy: true, isWebm: false)) result = m4aFile;
+            else if (RunExtractAudio(path, m4aFile, trackIdx, copy: false, isWebm: false)) result = m4aFile;
+        }
+
+        if (result != null) _ = Task.Run(() => PruneTempCache());
+        return result;
     }
 
-    private static bool RunExtractAudio(string input, string output, int trackIdx, bool copy)
+    private static bool RunExtractAudio(string input, string output, int trackIdx, bool copy, bool isWebm)
     {
         try
         {
@@ -348,13 +371,188 @@ public static class MediaEngine
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-vn", "-map", $"0:a:{trackIdx}" };
             if (copy) args.AddRange(new[] { "-c:a", "copy" });
             else args.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
-            args.AddRange(new[] { "-movflags", "+faststart", output });
+            if (!isWebm) args.AddRange(new[] { "-movflags", "+faststart" });
+            args.Add(output);
             foreach (var a in args) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi)!;
             p.WaitForExit(20_000);
             return p.ExitCode == 0 && File.Exists(output) && new FileInfo(output).Length > 512;
         }
         catch { return false; }
+    }
+
+    /// <summary>Returns indices of audio tracks that actually contain sound (max_volume >= -65 dB).</summary>
+    public static List<int> DetectActiveAudioTrackIndices(string path, int trackCount)
+    {
+        if (trackCount <= 1) return trackCount == 1 ? new List<int> { 0 } : new List<int>();
+        var active = new System.Collections.Concurrent.ConcurrentBag<int>();
+
+        Parallel.For(0, trackCount, new ParallelOptions { MaxDegreeOfParallelism = 4 }, idx =>
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+                foreach (var a in new[] { "-hide_banner", "-i", path, "-vn", "-map", $"0:a:{idx}", "-af", "volumedetect", "-f", "null", "-" })
+                    psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi)!;
+                string stderr = p.StandardError.ReadToEnd();
+                p.WaitForExit(15_000);
+
+                var m = Regex.Match(stderr, @"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB");
+                if (!m.Success)
+                {
+                    active.Add(idx); // fail-safe: keep track if detection inconclusive
+                }
+                else if (double.TryParse(m.Groups[1].Value, CultureInfo.InvariantCulture, out double maxDb) && maxDb > -65.0)
+                {
+                    active.Add(idx);
+                }
+            }
+            catch { active.Add(idx); }
+        });
+
+        var list = active.OrderBy(i => i).ToList();
+        if (list.Count == 0 && trackCount > 0) list.Add(0); // always keep at least 1 audio track
+        return list;
+    }
+
+    /// <summary>Instant -c copy remux that strips 100% silent audio tracks from a freshly saved MKV clip.</summary>
+    public static int StripSilentAudioTracksInPlace(string path)
+    {
+        if (!File.Exists(path)) return 0;
+        var meta = ProbeVideo(path, saveImmediately: false);
+        if (meta == null || meta.audio_tracks.Count <= 1) return 0;
+
+        var active = DetectActiveAudioTrackIndices(path, meta.audio_tracks.Count);
+        int stripped = meta.audio_tracks.Count - active.Count;
+        if (stripped <= 0) return 0;
+
+        string tmp = path + ".pruned.mkv";
+        try
+        {
+            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0" };
+            foreach (int i in active) args.AddRange(new[] { "-map", $"0:a:{i}" });
+            args.AddRange(new[] { "-c", "copy", "-map_metadata", "0", tmp });
+            foreach (var a in args) psi.ArgumentList.Add(a);
+
+            using var p = Process.Start(psi)!;
+            p.WaitForExit(20_000);
+            if (p.ExitCode == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 4096)
+            {
+                File.Move(tmp, path, overwrite: true);
+                return stripped;
+            }
+        }
+        catch { }
+        finally
+        {
+            if (File.Exists(tmp)) try { File.Delete(tmp); } catch { }
+        }
+        return 0;
+    }
+
+    /// <summary>LRU cache cap for temporary extracted audio tracks & frame PNGs so cache never bloats disk.</summary>
+    public static void PruneTempCache(int maxTracksMb = 100, int maxFramesMb = 25)
+    {
+        PruneDirLru(AppPaths.TracksDir, maxTracksMb * 1024L * 1024L);
+        PruneDirLru(Path.Combine(AppPaths.CacheDir, "frames"), maxFramesMb * 1024L * 1024L);
+    }
+
+    private static void PruneDirLru(string dir, long maxBytes)
+    {
+        if (!Directory.Exists(dir)) return;
+        try
+        {
+            var files = Directory.EnumerateFiles(dir)
+                .Select(f => { try { return new FileInfo(f); } catch { return null; } })
+                .Where(fi => fi != null).Cast<FileInfo>()
+                .OrderByDescending(fi => fi.LastAccessTimeUtc > fi.LastWriteTimeUtc ? fi.LastAccessTimeUtc : fi.LastWriteTimeUtc)
+                .ToList();
+            long acc = 0;
+            foreach (var fi in files)
+            {
+                acc += fi.Length;
+                if (acc > maxBytes)
+                {
+                    try { fi.Delete(); } catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static (long Bytes, int Files) DirStats(string dir)
+    {
+        if (!Directory.Exists(dir)) return (0, 0);
+        long bytes = 0; int count = 0;
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                try { bytes += new FileInfo(f).Length; count++; } catch { }
+            }
+        }
+        catch { }
+        return (bytes, count);
+    }
+
+    public static object GetDiskUsageBreakdown(string recordingsDir, string exportsDir)
+    {
+        var rec = DirStats(recordingsDir);
+        var exp = DirStats(exportsDir);
+        var tracks = DirStats(AppPaths.TracksDir);
+        var thumbs = DirStats(AppPaths.ThumbsDir);
+        var buffer = DirStats(AppPaths.BufferDir);
+        var frames = DirStats(Path.Combine(AppPaths.CacheDir, "frames"));
+        var peaks = DirStats(AppPaths.PeaksDir);
+        long clearable = tracks.Bytes + frames.Bytes + peaks.Bytes + buffer.Bytes;
+
+        return new
+        {
+            recordings_bytes = rec.Bytes,
+            recordings_files = rec.Files,
+            exports_bytes = exp.Bytes,
+            exports_files = exp.Files,
+            cache_tracks_bytes = tracks.Bytes,
+            cache_tracks_files = tracks.Files,
+            cache_thumbs_bytes = thumbs.Bytes,
+            cache_buffer_bytes = buffer.Bytes,
+            cache_frames_bytes = frames.Bytes,
+            cache_clearable_bytes = clearable,
+            total_bytes = rec.Bytes + exp.Bytes + tracks.Bytes + thumbs.Bytes + buffer.Bytes + frames.Bytes + peaks.Bytes
+        };
+    }
+
+    public static long ClearSafeCache(bool recorderIdle)
+    {
+        long freed = 0;
+        string[] clearDirs =
+        {
+            AppPaths.TracksDir,
+            Path.Combine(AppPaths.CacheDir, "frames"),
+            AppPaths.PeaksDir,
+            AppPaths.StripsDir
+        };
+        foreach (var d in clearDirs)
+        {
+            if (!Directory.Exists(d)) continue;
+            foreach (var f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+            {
+                try { freed += new FileInfo(f).Length; File.Delete(f); } catch { }
+            }
+        }
+        if (recorderIdle)
+        {
+            freed += ClipRecorder.CleanupStaleBufferDirs();
+        }
+        return freed;
     }
 
     public static double[] EnsureAudioPeaks(string path, string clipId, int trackIdx, int bars = 260)

@@ -87,6 +87,7 @@ public sealed class LocalServer : IDisposable
 
         Task.Run(() =>
         {
+            MediaEngine.PruneTempCache();
             MediaEngine.IsNvencAvailable();
             Scanner.Scan();
             Scanner.StartWatching();
@@ -538,7 +539,8 @@ public sealed class LocalServer : IDisposable
                         string? tp = MediaEngine.EnsureAudioTrack(clip.path, clip.id, aIdx);
                         if (tp != null && File.Exists(tp))
                         {
-                            await SendFileRange(req, res, tp, "audio/mp4");
+                            string act = tp.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) ? "audio/webm" : "audio/mp4";
+                            await SendFileRange(req, res, tp, act);
                             return;
                         }
                     }
@@ -655,6 +657,70 @@ public sealed class LocalServer : IDisposable
                 var cfg = ConfigStore.Load();
                 var st = Scanner.GetStorageQuotaStatus(cfg.StorageQuotaGb, cfg.RecordingsDir);
                 await SendJson(res, st);
+                return;
+            }
+
+            if (method == "GET" && path == "/api/cache/stats")
+            {
+                var cfg = ConfigStore.Load();
+                var stats = MediaEngine.GetDiskUsageBreakdown(cfg.RecordingsDir, cfg.ExportDir);
+                await SendJson(res, stats);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/cache/clear")
+            {
+                long freed = MediaEngine.ClearSafeCache(!Recorder.IsActive);
+                var cfg = ConfigStore.Load();
+                var stats = MediaEngine.GetDiskUsageBreakdown(cfg.RecordingsDir, cfg.ExportDir);
+                await SendJson(res, new { ok = true, freed_bytes = freed, freed_mb = Math.Round(freed / (1024.0 * 1024.0), 2), stats });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/clips/optimize")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                var ids = r.TryGetProperty("clip_ids", out var arr) && arr.ValueKind == JsonValueKind.Array
+                    ? arr.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToList()
+                    : new List<string>();
+                if (ids.Count == 0 && r.TryGetProperty("clip_id", out var singleId) && singleId.GetString() is string sid)
+                    ids.Add(sid);
+
+                bool delOrig = !r.TryGetProperty("delete_original", out var dEl) || dEl.GetBoolean();
+                var cfg = ConfigStore.Load();
+                long totalOld = 0, totalNew = 0;
+                int optimized = 0, skipped = 0;
+                string lastEnc = "";
+
+                foreach (var id in ids)
+                {
+                    var c = Scanner.GetClip(id);
+                    if (c == null || !File.Exists(c.path)) continue;
+                    var resOpt = CompressorEngine.OptimizeClipInPlace(c.path, cfg.PreferNvenc, delOrig, cfg.Recorder.StripSilentTracks);
+                    totalOld += resOpt.OldBytes;
+                    totalNew += resOpt.NewBytes;
+                    lastEnc = resOpt.Encoder;
+                    if (resOpt.Skipped) skipped++;
+                    else optimized++;
+                }
+
+                if (optimized > 0)
+                {
+                    Scanner.Scan();
+                    Broadcast(new { type = "library_updated" });
+                }
+
+                await SendJson(res, new
+                {
+                    ok = true,
+                    optimized,
+                    skipped,
+                    encoder = lastEnc,
+                    old_mb = Math.Round(totalOld / (1024.0 * 1024.0), 2),
+                    new_mb = Math.Round(totalNew / (1024.0 * 1024.0), 2),
+                    saved_mb = Math.Round(Math.Max(0, totalOld - totalNew) / (1024.0 * 1024.0), 2)
+                });
                 return;
             }
 
@@ -896,6 +962,8 @@ public sealed class LocalServer : IDisposable
         if (el.TryGetProperty("fps", out var p6)) rec.Fps = p6.GetInt32();
         if (el.TryGetProperty("quality", out var p7) && p7.GetString() is string qv) rec.Quality = qv;
         if (el.TryGetProperty("video_codec", out var pVc) && pVc.GetString() is string vc) rec.VideoCodec = vc;
+        if (el.TryGetProperty("audio_codec", out var pAc) && pAc.GetString() is string ac) rec.AudioCodec = ac;
+        if (el.TryGetProperty("strip_silent_tracks", out var pSst)) rec.StripSilentTracks = pSst.GetBoolean();
         if (el.TryGetProperty("buffer_seconds", out var p8)) rec.BufferSeconds = Math.Clamp(p8.GetInt32(), 30, 1800);
         if (el.TryGetProperty("ram_buffer", out var pRb)) rec.RamBuffer = pRb.GetBoolean();
         if (el.TryGetProperty("buffer_storage_mode", out var pBsm) && pBsm.GetString() is string bsm)

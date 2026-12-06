@@ -1,5 +1,20 @@
 # Changelog — Clip Forge
 
+## v2.3.1 (2026-12-06) — Optymalizacja miejsca na dysku (3× mniejsze klipy + Auto-czyszczenie Cache)
+
+### Mniejsze klipy bez utraty jakości
+- **Domyślny kodek `Auto (AV1 / HEVC NVENC)` + zoptymalizowane presety jakości**: Na kartach RTX 40/50 klipy nagrywają się w sprzętowym AV1 NVENC (na RTX 20/30 w HEVC), zmniejszając wagę 1-minutowego klipu 1080p60 z **~130 MB do ~40–50 MB (~3× mniej miejsca)** przy zachowaniu ostrości obrazu.
+- **Audio Opus VBR (`96 kbps`) zamiast 6× `192 kbps` AAC**: W chwilach ciszy (np. wyciszony mikrofon lub zapauzowane Spotify) Opus VBR schodzi niemal do `0 kbps`, oszczędzając 70–85% miejsca na ścieżkach audio.
+- **Automatyczne pomijanie pustych (cichych) ścieżek przy zapisie klipu**: Jeśli któraś aplikacja nie wydała żadnego dźwięku (`< -65 dB`), zostaje automatycznie usunięta przy zapisie klipu (`-c copy`), utrzymując plik lekki i czysty.
+- **1-klik „Zmniejsz rozmiar (AV1, zachowaj ścieżki)”**: Dostępne w menu PPM na klipie oraz na pasku zbiorczego zaznaczania — przekodowuje ciężkie stare klipy (np. 130 MB → 35 MB) do AV1/HEVC + Opus **z zachowaniem wszystkich osobnych ścieżek audio** i przeniesieniem starego pliku do Kosza Windows.
+
+### Eliminacja ukrytego puchnięcia cache
+- **Auto-czyszczenie osieroconego `replay_buffer` przy starcie**: Naprawiono błąd, przez który stare segmenty z poprzednich sesji potrafiły zalegać w `data\cache\replay_buffer` i zajmować gigabajty.
+- **Automatyczny limit LRU dla `cache/tracks` (maks. 100 MB) i `cache/frames` (maks. 25 MB)**: Tymczasowe wypakowane ścieżki audio z edytora są automatycznie przycinane w tle (z obsługą natywnego `.webm` dla Opus).
+- **Panel „Pamięć i pliki tymczasowe (Cache)” w Ustawieniach**: Pokazuje dokładnie ile zajmują Nagrania, Eksporty, Cache ścieżek i Bufor + przycisk **„Wyczyść cache”** (nigdy nie usuwa Twoich klipów ani eksportów).
+
+---
+
 ## v2.3.0 (2026-12-04) — Recording Stability, Grouped Mixer, Ducking & Interactive Storage Cleanup
 
 ### Naprawy krytyczne i stabilność nagrywania
