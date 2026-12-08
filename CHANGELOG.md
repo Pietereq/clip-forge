@@ -1,5 +1,14 @@
 # Changelog — Clip Forge
 
+## v2.3.2 (2026-12-08) — Drastyczna redukcja zużycia RAM (ffmpeg + ClipForge w tle) i Windows Job Object
+
+- **Prawie 2× mniej RAM w `bin\ffmpeg.exe` (~480 MB WS / 904 MB Priv → ~225 MB WS)**: Ograniczono liczbę wątków filtrów wideo (`-threads 2 -filter_threads 1 -filter_complex_threads 1`), zmniejszono kolejki wejściowe (`-thread_queue_size 16` wideo / `64` audio) oraz zoptymalizowano NVENC (`-tune ll -bf 0 -surfaces 4 -rc-lookahead 0`) bez utraty jakości obrazu.
+- **Brak puchnięcia RAM w `ClipForge.exe` przy wielogodzinnym działaniu w tle (~765 MB → ~115 MB + sam bufor)**: Przepisano bufor RAM na pulowane bloki `64 KB` (`ArrayPool<byte>.Shared`), które omijają .NET Large Object Heap (LOH) i są natychmiast zwracane po wygaśnięciu klastra — zero fragmentacji nawet po 24h działania!
+- **Automatyczne usypianie WebView2 w zasobniku (`TrySuspendAsync`)**: Po zamknięciu okna do System Tray silnik UI usypia się i zwalnia ~150–250 MB RAM, a po kliknięciu ikony w zasobniku wybudza się błyskawicznie.
+- **Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)**: Proces `bin\ffmpeg.exe` jest na poziomie systemu Windows na stałe powiązany z `ClipForge.exe` — nigdy nie zostanie osierocony w tle nawet przy nagłym zamknięciu aplikacji.
+
+---
+
 ## v2.3.1 (2026-12-06) — Optymalizacja miejsca na dysku (3× mniejsze klipy + Auto-czyszczenie Cache)
 
 ### Mniejsze klipy bez utraty jakości

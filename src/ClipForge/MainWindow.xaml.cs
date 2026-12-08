@@ -86,6 +86,20 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             Hide();
+            // Suspend WebView2 Chromium renderer while hidden in System Tray to save ~150-250 MB RAM!
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1200);
+                Dispatcher.Invoke(async () =>
+                {
+                    try
+                    {
+                        if (!IsVisible && WebView.CoreWebView2 != null)
+                            await WebView.CoreWebView2.TrySuspendAsync();
+                    }
+                    catch { }
+                });
+            });
             return;
         }
         base.OnClosing(e);

@@ -35,6 +35,78 @@ public static class Win32Helpers
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+    // Windows Job Object (guarantees child ffmpeg.exe can NEVER survive if ClipForge exits/crashes!)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+    [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+    [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    private static IntPtr _childJobHandle = IntPtr.Zero;
+    private static readonly object _jobLock = new();
+
+    public static void AttachChildToKillOnExit(Process child)
+    {
+        try
+        {
+            lock (_jobLock)
+            {
+                if (_childJobHandle == IntPtr.Zero)
+                {
+                    IntPtr hJob = CreateJobObjectW(IntPtr.Zero, null);
+                    if (hJob != IntPtr.Zero)
+                    {
+                        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+                        {
+                            BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION
+                            {
+                                LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                            }
+                        };
+                        int sz = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();
+                        IntPtr ptr = Marshal.AllocHGlobal(sz);
+                        try
+                        {
+                            Marshal.StructureToPtr(info, ptr, false);
+                            SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, ptr, (uint)sz);
+                        }
+                        finally { Marshal.FreeHGlobal(ptr); }
+                        _childJobHandle = hJob;
+                    }
+                }
+            }
+            if (_childJobHandle != IntPtr.Zero && !child.HasExited)
+                AssignProcessToJobObject(_childJobHandle, child.Handle);
+        }
+        catch { }
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct SHFILEOPSTRUCT
     {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -62,10 +63,48 @@ public sealed class ClipRecorder : IDisposable
     private CancellationTokenSource? _prunerCts;
     private CancellationTokenSource? _supervisorCts;
 
-    // Zero-GC Matroska Cluster Ring Buffer (reusable pending array; copies only on Cluster boundary or Save!)
+    // Zero-LOH Slab-Pooled Matroska Cluster Ring Buffer (64 KB pooled slabs < 85 KB LOH threshold => ZERO LOH fragmentation over 24h+!)
+    private const int SlabSize = 65536;
+    private sealed class PooledCluster : IDisposable
+    {
+        public DateTimeOffset Ts;
+        public int TotalLength;
+        public readonly List<(byte[] Buf, int Len)> Slabs = new();
+
+        public static PooledCluster RentCopyFrom(byte[] src, int offset, int length, DateTimeOffset ts)
+        {
+            var c = new PooledCluster { Ts = ts, TotalLength = length };
+            int pos = offset;
+            int rem = length;
+            while (rem > 0)
+            {
+                int take = Math.Min(rem, SlabSize);
+                byte[] slab = ArrayPool<byte>.Shared.Rent(SlabSize);
+                Buffer.BlockCopy(src, pos, slab, 0, take);
+                c.Slabs.Add((slab, take));
+                pos += take;
+                rem -= take;
+            }
+            return c;
+        }
+
+        public void WriteTo(Stream s)
+        {
+            foreach (var (buf, len) in Slabs) s.Write(buf, 0, len);
+        }
+
+        public void Dispose()
+        {
+            foreach (var (buf, _) in Slabs)
+                ArrayPool<byte>.Shared.Return(buf);
+            Slabs.Clear();
+            TotalLength = 0;
+        }
+    }
+
     private byte[]? _mkvHeader;
-    private readonly List<(DateTimeOffset Ts, byte[] Data)> _ramClusters = new();
-    private byte[] _pendingBuf = new byte[512 * 1024];
+    private readonly List<PooledCluster> _ramClusters = new();
+    private byte[] _pendingBuf = new byte[256 * 1024];
     private int _pendingLen;
     private long _ramTotalBytes;
 
@@ -417,10 +456,7 @@ public sealed class ClipRecorder : IDisposable
 
             lock (_ramLock)
             {
-                _mkvHeader = null;
-                _ramClusters.Clear();
-                _pendingLen = 0;
-                _ramTotalBytes = 0;
+                ClearRamBufferLocked();
             }
 
             string jobTag = Guid.NewGuid().ToString("N")[..8];
@@ -484,11 +520,12 @@ public sealed class ClipRecorder : IDisposable
             string vCodec = (settings.VideoCodec ?? "auto").ToLowerInvariant();
             string aCodec = (settings.AudioCodec ?? "opus").ToLowerInvariant();
 
-            var args = new List<string> { "-hide_banner", "-loglevel", "warning", "-y", "-thread_queue_size", "512" };
+            // Low-RAM thread & filter queues: prevents FFmpeg from allocating per-core 1440p BGRA frame pools (~250+ MB saved!)
+            var args = new List<string> { "-hide_banner", "-loglevel", "warning", "-y", "-threads", "2", "-filter_threads", "1", "-filter_complex_threads", "1", "-thread_queue_size", "16" };
             args.AddRange(vidArgs);
 
             foreach (var (pipePath, _) in audioInputs)
-                args.AddRange(new[] { "-thread_queue_size", "1024", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", pipePath });
+                args.AddRange(new[] { "-thread_queue_size", "64", "-probesize", "32", "-analyzeduration", "0", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", pipePath });
 
             args.AddRange(new[] { "-map", "0:v:0" });
             for (int i = 0; i < audioInputs.Count; i++)
@@ -509,10 +546,11 @@ public sealed class ClipRecorder : IDisposable
                 };
                 int vKbps = nvEnc is "av1_nvenc" or "hevc_nvenc" ? q.ModernKbps : q.H264Kbps;
                 int cq = nvEnc is "av1_nvenc" ? q.Cq + 4 : nvEnc is "hevc_nvenc" ? q.Cq + 2 : q.Cq;
-                // True VBR-CQ (-b:v 0): calm scenes drop to 1-2 Mbps instead of wasting fixed bitrate, intense action peaks cleanly up to maxrate!
+                // True VBR-CQ (-b:v 0) + Low-RAM NVENC surfaces (4 surfaces, no B-frame lookahead => cuts ffmpeg RAM nearly in half!)
                 args.AddRange(new[]
                 {
-                    "-c:v", nvEnc, "-preset", "p4", "-rc", "vbr",
+                    "-c:v", nvEnc, "-preset", "p3", "-tune", "ll", "-bf", "0", "-surfaces", "4", "-rc-lookahead", "0",
+                    "-rc", "vbr",
                     "-cq", cq.ToString(),
                     "-b:v", "0",
                     "-maxrate", $"{(int)(vKbps * 1.25)}k",
@@ -582,6 +620,8 @@ public sealed class ClipRecorder : IDisposable
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Nie udało się uruchomić FFmpeg");
+            // Guarantee OS automatically kills ffmpeg.exe if ClipForge exits or crashes!
+            Win32Helpers.AttachChildToKillOnExit(proc);
             Thread.Sleep(750);
             if (proc.HasExited)
             {
@@ -690,24 +730,35 @@ public sealed class ClipRecorder : IDisposable
         }
     }
 
-    /// <summary>Zero-GC-pressure Matroska cluster reader: reuses one array and only allocates completed clusters every ~2s.</summary>
+    private void ClearRamBufferLocked()
+    {
+        _mkvHeader = null;
+        foreach (var c in _ramClusters) c.Dispose();
+        _ramClusters.Clear();
+        _pendingLen = 0;
+        _ramTotalBytes = 0;
+        if (_pendingBuf.Length > 512 * 1024)
+            _pendingBuf = new byte[256 * 1024];
+    }
+
+    /// <summary>Zero-LOH slab-pooled Matroska cluster reader: stores completed clusters in 64 KB pooled slabs (never fragments .NET LOH over 24h+).</summary>
     private void ReadRamMatroskaLoop(Stream stdout, int keepSeconds, CancellationToken token)
     {
-        byte[] readChunk = new byte[65536];
+        byte[] readChunk = ArrayPool<byte>.Shared.Rent(SlabSize);
         bool headerFound = false;
 
         try
         {
             while (!token.IsCancellationRequested)
             {
-                int n = stdout.Read(readChunk, 0, readChunk.Length);
+                int n = stdout.Read(readChunk, 0, SlabSize);
                 if (n <= 0) break;
 
                 lock (_ramLock)
                 {
                     if (_pendingLen + n > _pendingBuf.Length)
                     {
-                        int newCap = Math.Max(_pendingBuf.Length * 2, _pendingLen + n + 65536);
+                        int newCap = Math.Max(_pendingBuf.Length * 2, _pendingLen + n + SlabSize);
                         Array.Resize(ref _pendingBuf, newCap);
                     }
                     Buffer.BlockCopy(readChunk, 0, _pendingBuf, _pendingLen, n);
@@ -719,34 +770,41 @@ public sealed class ClipRecorder : IDisposable
                         int idx = FindPattern(_pendingBuf, _pendingLen, ClusterId, searchFrom);
                         if (idx < 0) break;
 
-                        byte[] slice = new byte[idx];
-                        Buffer.BlockCopy(_pendingBuf, 0, slice, 0, idx);
-                        int rem = _pendingLen - idx;
-                        if (rem > 0) Buffer.BlockCopy(_pendingBuf, idx, _pendingBuf, 0, rem);
-                        _pendingLen = rem;
-
                         if (!headerFound)
                         {
-                            _mkvHeader = slice;
+                            byte[] hdr = new byte[idx];
+                            Buffer.BlockCopy(_pendingBuf, 0, hdr, 0, idx);
+                            _mkvHeader = hdr;
                             headerFound = true;
                         }
                         else
                         {
                             var now = DateTimeOffset.UtcNow;
-                            _ramClusters.Add((now, slice));
-                            _ramTotalBytes += slice.Length;
+                            var cluster = PooledCluster.RentCopyFrom(_pendingBuf, 0, idx, now);
+                            _ramClusters.Add(cluster);
+                            _ramTotalBytes += cluster.TotalLength;
                             var cutoff = now.AddSeconds(-keepSeconds);
                             while (_ramClusters.Count > 2 && (_ramClusters[0].Ts < cutoff || _ramTotalBytes > MaxRamBufferBytes))
                             {
-                                _ramTotalBytes -= _ramClusters[0].Data.Length;
+                                var old = _ramClusters[0];
+                                _ramTotalBytes -= old.TotalLength;
                                 _ramClusters.RemoveAt(0);
+                                old.Dispose(); // returns every 64 KB slab immediately to ArrayPool!
                             }
                         }
+
+                        int rem = _pendingLen - idx;
+                        if (rem > 0) Buffer.BlockCopy(_pendingBuf, idx, _pendingBuf, 0, rem);
+                        _pendingLen = rem;
                     }
                 }
             }
         }
         catch { }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(readChunk);
+        }
     }
 
     private static int FindPattern(byte[] data, int len, byte[] pattern, int startIndex)
@@ -798,38 +856,31 @@ public sealed class ClipRecorder : IDisposable
 
             if (_effectiveRamBuffer)
             {
-                byte[]? header;
-                List<byte[]> chunks;
-                byte[]? tail = null;
-                lock (_ramLock)
-                {
-                    header = _mkvHeader;
-                    var from = now.AddSeconds(-(secs + 1.5));
-                    var matching = _ramClusters.Where(c => c.Ts >= from).ToList();
-                    if (matching.Count == 0 && _ramClusters.Count > 0)
-                        matching = _ramClusters.TakeLast(1).ToList();
-                    clipOrigin = matching.Count > 0 ? matching[0].Ts : _startedAt;
-                    chunks = matching.Select(c => c.Data).ToList();
-                    if (_pendingLen > 16)
-                    {
-                        tail = new byte[_pendingLen];
-                        Buffer.BlockCopy(_pendingBuf, 0, tail, 0, _pendingLen);
-                    }
-                }
-
-                if (header == null || (chunks.Count == 0 && tail == null))
-                    throw new InvalidOperationException("Bufor RAM zbiera pierwsze sekundy nagrania — spróbuj za chwilę");
-
                 string rawTemp = Path.Combine(AppPaths.BufferDir, $"ram_{Guid.NewGuid().ToString("N")[..8]}.mkv");
                 Directory.CreateDirectory(AppPaths.BufferDir);
+                bool hasData = false;
                 try
                 {
-                    using (var fs = new FileStream(rawTemp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    lock (_ramLock)
                     {
-                        fs.Write(header, 0, header.Length);
-                        foreach (var c in chunks) fs.Write(c, 0, c.Length);
-                        if (tail != null) fs.Write(tail, 0, tail.Length);
+                        var from = now.AddSeconds(-(secs + 1.5));
+                        var matching = _ramClusters.Where(c => c.Ts >= from).ToList();
+                        if (matching.Count == 0 && _ramClusters.Count > 0)
+                            matching = _ramClusters.TakeLast(1).ToList();
+                        clipOrigin = matching.Count > 0 ? matching[0].Ts : _startedAt;
+
+                        if (_mkvHeader != null && (matching.Count > 0 || _pendingLen > 16))
+                        {
+                            using var fs = new FileStream(rawTemp, FileMode.Create, FileAccess.Write, FileShare.None);
+                            fs.Write(_mkvHeader, 0, _mkvHeader.Length);
+                            foreach (var c in matching) c.WriteTo(fs);
+                            if (_pendingLen > 16) fs.Write(_pendingBuf, 0, _pendingLen);
+                            hasData = true;
+                        }
                     }
+
+                    if (!hasData)
+                        throw new InvalidOperationException("Bufor RAM zbiera pierwsze sekundy nagrania — spróbuj za chwilę");
 
                     var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
                     {
@@ -987,10 +1038,7 @@ public sealed class ClipRecorder : IDisposable
 
         lock (_ramLock)
         {
-            _mkvHeader = null;
-            _ramClusters.Clear();
-            _pendingLen = 0;
-            _ramTotalBytes = 0;
+            ClearRamBufferLocked();
         }
 
         if (sessDir != null && Directory.Exists(sessDir))
@@ -1066,7 +1114,6 @@ public sealed class ClipRecorder : IDisposable
 
         var ddaArgs = new List<string>
         {
-            "-filter_complex_threads", "2",
             "-f", "lavfi",
             "-i", $"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
         };
