@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ClipForge</AssemblyName>
     <RootNamespace>ClipForge</RootNamespace>
-    <Version>2.3.2</Version>
+    <Version>2.4.0</Version>
     <Product>Clip Forge</Product>
     <Company>Pietereq</Company>
     <Description>Błyskawiczny menedżer klipów z gier, rejestrator Instant Replay i kompresor pod Discorda (10 MB)</Description>

@@ -1,5 +1,25 @@
 # Changelog — Clip Forge
 
+## v2.4.0 (2026-12-08) — Creator & Pro Capture Update (Link Sharing, 9:16 Blur, Cenzura, Soundboard, Profile per-gra & Sesje)
+
+### 1-Klik udostępnianie bez konta i Discord Webhook
+- **Udostępnianie linkiem (`Catbox.moe` do 200 MB bez rejestracji)**: Jedno kliknięcie w menu PPM na klipie lub po eksporcie w edytorze wysyła plik do 200 MB i automatycznie kopiuje bezpośredni, odtwarzalny link do schowka (`Ctrl+V` na Discordzie bez limitu 10 MB!). Opcjonalne wsparcie własnego `Catbox Userhash` w Ustawieniach.
+- **Bezpośrednia wysyłka na `Discord Webhook`**: Skonfiguruj URL webhooka w Ustawieniach i wysyłaj klipy 1 kliknięciem na wybrany kanał Discorda — pliki ≤ 10 MB lecą jako natywny załącznik, a większe (do 200 MB) automatycznie przesyłają się na Catbox i wklejają link z podglądem.
+
+### Kreatywny pakiet NLE („Discord & Shorts”)
+- **Pionowy format `9:16 Blur` (`1080×1920` / `720×1280`)**: Zamiast ucinać minimapę i killfeed, umieszcza pełny kadr `16:9` na środku pionowego płótna z gładko rozmytym tłem wideo (gotowe pod TikTok / YouTube Shorts / Reels).
+- **Interaktywna cenzura stref (`Blur` / `Mozaika`)**: Dodaj jedną lub wiele przeciągalnych i skalowalnych ramek bezpośrednio na podglądzie wideo, aby jednym kliknięciem zamazać czat w grze, nicki lub prywatne powiadomienia.
+- **Napis na wideo (`Punchline Text Overlay`)**: Szybkie dodawanie czytelnego tekstu z czarnym obrysem (`Segoe UI Bold`) na górze, środku lub dole kadru z podglądem WYSIWYG na żywo w edytorze.
+- **Eksport Audio & `Discord Soundboard` (MP3 / OGG / WAV)**: Wyodrębniaj samo audio z wybranych ścieżek (z uwzględnieniem `Solo/Mute`, suwaków głośności, `Duckingu` i `Denoise`) — w tym 1-klik preset **Discord Soundboard** (automatycznie ≤ 5.0 s, normalizacja `loudnorm`, ≤ 512 KB, kopiowanie do schowka).
+
+### Pro Capture, Profile per-gra i Oś Sesji
+- **Sprzętowe przechwytywanie okien GPU DXGI (`ddagrab` z wycinkiem okna)**: Koniec z czarnym ekranem w grach DirectX 12 / Vulkan w trybie przechwytywania okna (`gdigrab` pozostaje bezpiecznym fallbackiem).
+- **Filtr mikrofonu na żywo podczas nagrywania**: Opcjonalny filtr dolnoprzepustowy (`85 Hz`) i odszumianie FFT (`afftdn`) aplikowane bezpośrednio na ścieżkę mikrofonu w trakcie nagrywania.
+- **Automatyczne profile per-gra (`Auto-Profile`)**: Ustaw w Ustawieniach osobne parametry dla konkretnych gier (rozdzielczość, FPS, jakość, długość bufora oraz opcję **„Nie nagrywaj muzyki”** pomijającą Spotify/przeglądarkę) — Clip Forge sam przełącza profil po uruchomieniu gry.
+- **Tryb Sesji (bufor do 60–120 min) & widok `Sesje` w galerii**: Rozszerzono suwak bufora dyskowego do 2 godzin (`7200 s`) i dodano przełącznik `Siatka | Sesje`, który grupuje klipy z jednego posiedzenia (odstęp ≤ 90 min) z przyciskiem **„Sklej sesję w kompilację”**.
+
+---
+
 ## v2.3.2 (2026-12-08) — Drastyczna redukcja zużycia RAM (ffmpeg + ClipForge w tle) i Windows Job Object
 
 - **Prawie 2× mniej RAM w `bin\ffmpeg.exe` (~480 MB WS / 904 MB Priv → ~225 MB WS)**: Ograniczono liczbę wątków filtrów wideo (`-threads 2 -filter_threads 1 -filter_complex_threads 1`), zmniejszono kolejki wejściowe (`-thread_queue_size 16` wideo / `64` audio) oraz zoptymalizowano NVENC (`-tune ll -bf 0 -surfaces 4 -rc-lookahead 0`) bez utraty jakości obrazu.

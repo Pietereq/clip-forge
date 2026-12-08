@@ -147,12 +147,18 @@
             <option value="longest">Czas: najdłuższe</option>
           </select>
 
+          <div class="segmented-sm" id="galleryViewModeBtns" title="Widok galerii: Siatka lub Oś Sesji">
+            <button class="seg-sm active" data-view="grid" type="button">Siatka</button>
+            <button class="seg-sm" data-view="sessions" type="button">Sesje</button>
+          </div>
+
           <button class="icon-btn" id="btnTopSettings" type="button" title="Ustawienia">
             <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
           </button>
         </div>
 
         <div class="clips-grid" id="clipsGrid"></div>
+        <div class="sessions-list hidden" id="sessionsList"></div>
 
         <!-- Bulk Multi-Select Floating Action Bar -->
         <div class="bulk-bar hidden" id="bulkActionBar">
@@ -272,7 +278,7 @@
                 <label>Długość klipu (bufor Replay)</label>
                 <span class="mono-val" id="recBufferLabel">1 min (60 s)</span>
               </div>
-              <input type="range" id="recBufferSlider" min="30" max="1800" step="30" value="60" class="slider" />
+              <input type="range" id="recBufferSlider" min="30" max="7200" step="30" value="60" class="slider" />
               <div class="chip-row" id="recBufferChips">
                 <button class="chip" data-sec="30" type="button">30s</button>
                 <button class="chip active" data-sec="60" type="button">1 min</button>
@@ -280,6 +286,8 @@
                 <button class="chip" data-sec="300" type="button">5 min</button>
                 <button class="chip" data-sec="600" type="button">10 min</button>
                 <button class="chip" data-sec="1800" type="button">30 min</button>
+                <button class="chip" data-sec="3600" type="button" title="Tryb Sesji (dysk)">60 min</button>
+                <button class="chip" data-sec="7200" type="button" title="Tryb Sesji 2h (dysk)">120 min</button>
               </div>
             </div>
           </div>
@@ -315,6 +323,12 @@
               <select id="recMicSelect" class="select-ctrl"></select>
             </div>
 
+            <label class="switch-row">
+              <input type="checkbox" id="recMicLiveDenoise" />
+              <span class="switch-ui"></span>
+              <span>Filtr mikrofonu na żywo (odszumianie + filtr 85 Hz w trakcie nagrywania)</span>
+            </label>
+
             <!-- Live Action Footer -->
             <div class="rec-controls-bar" id="recIdleControls">
               <button class="btn-primary btn-lg" id="btnStartReplay" type="button">Włącz bufor Replay</button>
@@ -325,7 +339,10 @@
               <div class="rec-active-left">
                 <span class="rec-live-dot"></span>
                 <div>
-                  <strong id="recLiveStatusText">Bufor Replay aktywny</strong>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong id="recLiveStatusText">Bufor Replay aktywny</strong>
+                    <span class="profile-pill hidden" id="recActiveProfilePill"></span>
+                  </div>
                   <div class="rec-tracks-inline" id="recLiveTracks"></div>
                 </div>
                 <span class="mono-val" id="recLiveTimer">00:00</span>
@@ -377,6 +394,9 @@
                 </div>
                 <div class="crop-shade-right" id="cropShadeRight"></div>
               </div>
+              <div class="blur916-badge hidden" id="blur916Badge">9:16 Blur • pełny kadr 16:9 na rozmytym tle</div>
+              <div class="blur-boxes-layer" id="blurBoxesLayer"></div>
+              <div class="text-overlay-preview hidden" id="textOverlayPreview"></div>
             </div>
             <div class="stage-play-indicator" id="videoOverlayPlay">
               <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="8 5 19 12 8 19"/></svg>
@@ -401,6 +421,10 @@
                     <span class="ar-box ar-9-16"></span>
                     <span>9:16</span>
                   </button>
+                  <button class="aspect-card" data-aspect="9:16-blur" type="button" title="Całe 16:9 na środku + rozmyte tło pionowe (TikTok/Shorts bez ucinania HUD)">
+                    <span class="ar-box ar-9-16 ar-blur-icon"></span>
+                    <span>9:16 Blur</span>
+                  </button>
                   <button class="aspect-card" data-aspect="1:1" type="button">
                     <span class="ar-box ar-1-1"></span>
                     <span>1:1</span>
@@ -416,6 +440,54 @@
                     <span class="mono-val" id="cropXLabel">50%</span>
                   </div>
                   <input type="range" id="optCropX" min="0" max="100" value="50" class="slider" />
+                </div>
+              </div>
+            </details>
+
+            <!-- Section 1b: CENZURA (BLUR) I NAPIS -->
+            <details class="insp-section">
+              <summary class="insp-summary">
+                <span>CENZURA (BLUR) I NAPIS</span>
+                <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </summary>
+              <div class="insp-body">
+                <div class="field-grp">
+                  <div class="label-between">
+                    <label>Strefy zamazania (czat / nicki)</label>
+                    <span class="tiny-label" id="blurRegionsCount">0 stref</span>
+                  </div>
+                  <div class="blur-ctrl-row">
+                    <select id="optBlurMode" class="select-ctrl" style="flex:1;">
+                      <option value="blur" selected>Rozmycie (Blur)</option>
+                      <option value="pixelate">Mozaika (Piksele)</option>
+                    </select>
+                    <button class="btn-secondary btn-xs" id="btnAddBlurBox" type="button">+ Dodaj</button>
+                    <button class="btn-secondary btn-xs hidden" id="btnClearBlurBoxes" type="button">Wyczyść</button>
+                  </div>
+                  <span class="tiny-label hidden" id="blurHintLabel" style="margin-top:4px;">Przeciągnij strefę na podglądzie wideo lub złap prawy dolny róg aby zmienić rozmiar.</span>
+                </div>
+
+                <div class="field-grp" style="margin-top:6px;">
+                  <label for="optOverlayText">Napis na wideo (Punchline)</label>
+                  <input type="text" id="optOverlayText" class="input-ctrl" maxlength="120" placeholder="np. CO TU SIĘ WYDARZYŁO?!" />
+                </div>
+                <div class="deck-row-2">
+                  <div class="field-grp">
+                    <label for="optOverlayPos">Pozycja napisu</label>
+                    <select id="optOverlayPos" class="select-ctrl">
+                      <option value="top">Góra</option>
+                      <option value="center">Środek</option>
+                      <option value="bottom" selected>Dół</option>
+                    </select>
+                  </div>
+                  <div class="field-grp">
+                    <label for="optOverlaySize">Rozmiar czcionki</label>
+                    <select id="optOverlaySize" class="select-ctrl">
+                      <option value="sm">Mały</option>
+                      <option value="md" selected>Średni</option>
+                      <option value="lg">Duży</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </details>
@@ -566,6 +638,20 @@
                   </label>
                 </div>
 
+                <div class="soundboard-box">
+                  <label for="optAudioExportFormat" class="tiny-label" style="font-weight:600;color:var(--text-2);">Audio / Discord Soundboard (uwzględnia Solo/Mute i Denoise)</label>
+                  <div class="soundboard-row">
+                    <select id="optAudioExportFormat" class="select-ctrl" style="flex:1;">
+                      <option value="soundboard_mp3" selected>Soundboard MP3 (≤5s, Loudnorm)</option>
+                      <option value="soundboard_ogg">Soundboard OGG (≤5s, Loudnorm)</option>
+                      <option value="mp3">Audio MP3 (całe zaznaczenie)</option>
+                      <option value="ogg">Audio OGG Opus</option>
+                      <option value="wav">Audio WAV (bezstratne)</option>
+                    </select>
+                    <button class="btn-secondary btn-xs" id="btnExportSoundboard" type="button">Eksportuj audio</button>
+                  </div>
+                </div>
+
                 <div class="progress-panel hidden" id="progressBox">
                   <div class="label-between">
                     <span id="progressStage">Kodowanie...</span>
@@ -580,6 +666,14 @@
                   <div class="result-btns">
                     <button class="btn-primary btn-xs" id="btnRecopyResult" type="button">Kopiuj (Ctrl+V)</button>
                     <button class="btn-secondary btn-xs" id="btnRevealResult" type="button">Pokaż plik</button>
+                  </div>
+                  <div class="result-btns" style="margin-top:5px;">
+                    <button class="btn-secondary btn-xs" id="btnShareCatbox" type="button" title="Wyślij plik do 200 MB bez konta i skopiuj link do schowka">Link Catbox (200 MB)</button>
+                    <button class="btn-secondary btn-xs" id="btnShareWebhook" type="button" title="Wyślij bezpośrednio na kanał Discord Webhook">Discord Webhook</button>
+                  </div>
+                  <div class="share-url-row hidden" id="shareUrlRow">
+                    <input type="text" id="shareUrlInput" class="input-ctrl" readonly />
+                    <button class="btn-secondary btn-xs" id="btnCopyShareUrl" type="button">Kopiuj</button>
                   </div>
                 </div>
               </div>
@@ -976,6 +1070,12 @@
             </label>
 
             <label class="switch-row">
+              <input type="checkbox" id="cfgMicLiveDenoise" />
+              <span class="switch-ui"></span>
+              <span>Filtr mikrofonu na żywo podczas nagrywania (odszumianie FFT + filtr dolnoprzepustowy 85 Hz)</span>
+            </label>
+
+            <label class="switch-row">
               <input type="checkbox" id="cfgHdrTonemap" />
               <span class="switch-ui"></span>
               <span>Tonemapping HDR → SDR (zapobiega wypranym kolorom na monitorach HDR)</span>
@@ -1019,6 +1119,73 @@
                 </div>
                 <button class="btn-secondary btn-xs" id="btnClearSafeCache" type="button">Wyczyść cache</button>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="section-cap">Udostępnianie linkiem (Catbox.moe &amp; Discord Webhook)</div>
+          <div class="settings-toggles">
+            <div class="field-grp">
+              <label for="cfgDiscordWebhook">Adres Discord Webhook (opcjonalny — 1-klik wysyłka na kanał)</label>
+              <input type="text" id="cfgDiscordWebhook" class="input-ctrl" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" />
+              <span class="tiny-label">Pliki ≤ 10 MB lecą jako natywny załącznik Discorda; większe (do 200 MB) automatycznie przez Catbox jako klikalny link z podglądem.</span>
+            </div>
+            <div class="field-grp">
+              <label for="cfgCatboxHash">Catbox Userhash (opcjonalny — tylko jeśli chcesz zarządzać swoimi linkami)</label>
+              <input type="text" id="cfgCatboxHash" class="input-ctrl" placeholder="Zostaw puste dla anonimowego uploadu bez konta" autocomplete="off" />
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="label-between" style="margin-bottom:8px;">
+            <span class="section-cap" style="margin:0;">Profile nagrywania per-gra (Auto-Profile)</span>
+            <span class="tiny-label">Automatyczne FPS, jakość, bufor i wyciszenie muzyki dla konkretnej gry</span>
+          </div>
+          <div class="game-profiles-list" id="gameProfilesList"></div>
+          <div class="gp-add-box">
+            <div class="gp-add-grid">
+              <input type="text" id="gpGameInput" class="input-ctrl" list="steamGamesDatalist" placeholder="Nazwa gry (np. Counter-Strike 2)" />
+              <select id="gpResSelect" class="select-ctrl">
+                <option value="720p">720p</option>
+                <option value="1080p" selected>1080p</option>
+                <option value="1440p">1440p</option>
+                <option value="native">Natywna</option>
+              </select>
+              <select id="gpFpsSelect" class="select-ctrl">
+                <option value="30">30 fps</option>
+                <option value="60" selected>60 fps</option>
+                <option value="120">120 fps</option>
+              </select>
+              <select id="gpQualSelect" class="select-ctrl">
+                <option value="low">Oszczędne</option>
+                <option value="medium">Zbalans.</option>
+                <option value="high" selected>Wysokie</option>
+                <option value="very_high">B. wysokie</option>
+                <option value="ultra">Ultra</option>
+              </select>
+              <select id="gpBufSelect" class="select-ctrl">
+                <option value="30">30s</option>
+                <option value="60" selected>1 min</option>
+                <option value="120">2 min</option>
+                <option value="300">5 min</option>
+                <option value="600">10 min</option>
+                <option value="1800">30 min</option>
+                <option value="3600">60 min</option>
+              </select>
+            </div>
+            <div class="label-between" style="margin-top:6px;">
+              <label class="switch-row">
+                <input type="checkbox" id="gpMuteMedia" />
+                <span class="switch-ui"></span>
+                <span>Nie nagrywaj muzyki (automatycznie pomija Spotify / przeglądarkę)</span>
+              </label>
+              <button class="btn-primary btn-xs" id="btnAddGameProfile" type="button">+ Dodaj profil</button>
             </div>
           </div>
         </div>
@@ -1152,6 +1319,14 @@
     <button class="ctx-item ctx-discord" data-act="discord10" type="button">
       <svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.37a19.791 19.791 0 00-4.885-1.515.074.074 0 00-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 00-5.487 0 12.64 12.64 0 00-.617-1.25.077.077 0 00-.079-.037A19.736 19.736 0 003.677 4.37a.07.07 0 00-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 00.031.057 19.9 19.9 0 005.993 3.03.078.078 0 00.084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 00-.041-.106 13.107 13.107 0 01-1.872-.892.077.077 0 01-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 01.077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 01.078.01c.12.098.246.198.373.292a.077.077 0 01-.006.127 12.299 12.299 0 01-1.873.892.077.077 0 00-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 00.084.028 19.839 19.839 0 006.002-3.03.077.077 0 00.032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 00-.031-.028z"/></svg>
       <span>Pod Discorda (10 MB) i kopiuj</span>
+    </button>
+    <button class="ctx-item" data-act="share_catbox" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
+      <span>Udostępnij linkiem (Catbox 200 MB)</span>
+    </button>
+    <button class="ctx-item" data-act="share_webhook" type="button">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      <span>Wyślij na Discord Webhook</span>
     </button>
     <button class="ctx-item" data-act="optimize" type="button">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>

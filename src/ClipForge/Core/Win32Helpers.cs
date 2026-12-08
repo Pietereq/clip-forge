@@ -484,6 +484,60 @@ public static class Win32Helpers
         return null;
     }
 
+    public static bool CopyTextToClipboard(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        bool ok = false;
+        var t = new Thread(() =>
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    System.Windows.Forms.Clipboard.SetText(text);
+                    ok = true;
+                    return;
+                }
+                catch { Thread.Sleep(40); }
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join(2000);
+        return ok;
+    }
+
+    public static (int MonitorIdx, int OffsetX, int OffsetY, int Width, int Height)? GetWindowMonitorCrop(IntPtr hwnd)
+    {
+        try
+        {
+            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r)) return null;
+            int w = r.Right - r.Left;
+            int h = r.Bottom - r.Top;
+            if (w < 160 || h < 120) return null;
+
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            int cx = r.Left + w / 2;
+            int cy = r.Top + h / 2;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                var b = screens[i].Bounds;
+                if (b.Contains(cx, cy))
+                {
+                    int ox = Math.Max(0, r.Left - b.Left);
+                    int oy = Math.Max(0, r.Top - b.Top);
+                    int cw = Math.Min(w, b.Width - ox);
+                    int ch = Math.Min(h, b.Height - oy);
+                    cw = Math.Max(2, cw - (cw % 2));
+                    ch = Math.Max(2, ch - (ch % 2));
+                    if (cw >= 160 && ch >= 120) return (i, ox, oy, cw, ch);
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     public static bool CopyFileToClipboard(string filePath)
     {
         string full = Path.GetFullPath(filePath);

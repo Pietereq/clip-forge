@@ -29,6 +29,26 @@ public sealed class KeepSegmentItem
     public double end { get; set; }
 }
 
+public sealed class BlurRegionItem
+{
+    public double x { get; set; }
+    public double y { get; set; }
+    public double w { get; set; }
+    public double h { get; set; }
+    public string mode { get; set; } = "blur"; // "blur" | "pixelate"
+    public double? start { get; set; }
+    public double? end { get; set; }
+}
+
+public sealed class TextOverlayItem
+{
+    public string text { get; set; } = "";
+    public string position { get; set; } = "bottom"; // "top" | "center" | "bottom"
+    public string size { get; set; } = "md"; // "sm" | "md" | "lg"
+    public double? start { get; set; }
+    public double? end { get; set; }
+}
+
 public sealed class CompressionPlan
 {
     public double duration { get; set; }
@@ -66,6 +86,7 @@ public static class CompressorEngine
     private static double? AspectValue(string ar) => ar switch
     {
         "9:16" => 9.0 / 16.0,
+        "9:16-blur" => 9.0 / 16.0,
         "1:1" => 1.0,
         "4:5" => 4.0 / 5.0,
         _ => null
@@ -128,8 +149,19 @@ public static class CompressorEngine
         if (fmt == "gif")
         {
             int gifFps = Math.Min(maxFps ?? 15, 24);
-            int gifH = Math.Min(ch, maxHeight ?? (tMb == 0 || tMb >= 10 ? 480 : 360));
-            double sc = gifH / (double)ch;
+            int gifH, gifW;
+            if (aspectRatio == "9:16-blur")
+            {
+                gifH = Even(maxHeight ?? (tMb == 0 || tMb >= 10 ? 640 : 480));
+                gifW = Even((int)Math.Round(gifH * 9.0 / 16.0));
+            }
+            else
+            {
+                gifH = Math.Min(ch, maxHeight ?? (tMb == 0 || tMb >= 10 ? 480 : 360));
+                double sc = gifH / (double)ch;
+                gifW = Even((int)Math.Round(cw * sc));
+                gifH = Even(gifH);
+            }
             return new CompressionPlan
             {
                 duration = Math.Round(dur, 2),
@@ -138,8 +170,8 @@ public static class CompressorEngine
                 max_allowed_bytes = tMb > 0 ? (long)(tMb * 1_000_000 * 0.992) : 0,
                 video_kbps = 0,
                 audio_kbps = 0,
-                out_width = Even((int)Math.Round(cw * sc)),
-                out_height = Even(gifH),
+                out_width = gifW,
+                out_height = gifH,
                 out_fps = gifFps,
                 output_format = "gif",
                 video_codec = "gif",
@@ -177,19 +209,31 @@ public static class CompressorEngine
         double codecFactor = encoder is "av1_nvenc" ? 1.45 : encoder is "hevc_nvenc" or "libx265" ? 1.25 : 1.0;
         double effKbps = videoKbps * codecFactor;
 
-        int chosenH = maxHeight.HasValue
-            ? Math.Min(ch, maxHeight.Value)
-            : (unlimited || effKbps >= 3200 ? Math.Min(ch, 1080)
-              : effKbps >= 1350 ? Math.Min(ch, 720)
-              : effKbps >= 750 ? Math.Min(ch, 540) : Math.Min(ch, 480));
-
         int chosenFps = maxFps.HasValue
             ? Math.Min(sFps, maxFps.Value)
             : (unlimited || effKbps >= 2200 ? Math.Min(sFps, 60) : Math.Min(sFps, 30));
 
-        double scale = chosenH / (double)ch;
-        int outW = Even((int)Math.Round(cw * scale));
-        int outH = Even(chosenH);
+        int outW, outH;
+        if (aspectRatio == "9:16-blur")
+        {
+            // Portrait 9:16 canvas with full 16:9 gameplay centered over blurred background
+            outH = maxHeight.HasValue
+                ? Even(Math.Clamp(maxHeight.Value, 480, 1920))
+                : (unlimited || effKbps >= 3200 ? 1920
+                  : effKbps >= 1350 ? 1280 : 960);
+            outW = Even((int)Math.Round(outH * 9.0 / 16.0));
+        }
+        else
+        {
+            int chosenH = maxHeight.HasValue
+                ? Math.Min(ch, maxHeight.Value)
+                : (unlimited || effKbps >= 3200 ? Math.Min(ch, 1080)
+                  : effKbps >= 1350 ? Math.Min(ch, 720)
+                  : effKbps >= 750 ? Math.Min(ch, 540) : Math.Min(ch, 480));
+            double scale = chosenH / (double)ch;
+            outW = Even((int)Math.Round(cw * scale));
+            outH = Even(chosenH);
+        }
 
         double bpp = (effKbps * 1000.0) / Math.Max(outW * outH * chosenFps, 1);
         string qLabel = unlimited || bpp >= 0.085 ? "Ultra ostra"
@@ -327,7 +371,8 @@ public static class CompressorEngine
         int? maxHeight, int? maxFps, bool preferNvenc,
         Action<double, string>? onProgress,
         string videoCodec = "h264", double speed = 1.0, double audioFadeSec = 0.0,
-        bool keepSeparateTracks = false, List<KeepSegmentItem>? keepSegments = null)
+        bool keepSeparateTracks = false, List<KeepSegmentItem>? keepSegments = null,
+        List<BlurRegionItem>? blurRegions = null, TextOverlayItem? textOverlay = null)
     {
         var sw = Stopwatch.StartNew();
         double spd = Math.Clamp(speed, 0.25, 2.0);
@@ -361,16 +406,16 @@ public static class CompressorEngine
 
         bool isMultiSeg = segments.Count > 1;
         var (ok, err) = isMultiSeg
-            ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, $"Kodowanie ({encLabel})...")
-            : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, $"Kodowanie ({encLabel})...");
+            ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, blurRegions, textOverlay, onProgress, $"Kodowanie ({encLabel})...")
+            : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, blurRegions, textOverlay, onProgress, $"Kodowanie ({encLabel})...");
 
         if (!ok && plan.encoder.EndsWith("_nvenc"))
         {
             plan.encoder = "libx264";
             onProgress?.Invoke(5, "Przełączam na CPU x264...");
             (ok, err) = isMultiSeg
-                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, "Kodowanie (CPU x264)...")
-                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Kodowanie (CPU x264)...");
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, blurRegions, textOverlay, onProgress, "Kodowanie (CPU x264)...")
+                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, plan.video_kbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, blurRegions, textOverlay, onProgress, "Kodowanie (CPU x264)...");
         }
 
         if (!ok) throw new InvalidOperationException("FFmpeg nie mógł wyeksportować klipu: " + err.Trim());
@@ -384,8 +429,8 @@ public static class CompressorEngine
             int adjKbps = Math.Max((int)(plan.video_kbps * ratio), 140);
             onProgress?.Invoke(50, $"Dopasowywanie rozmiaru ({adjKbps} kbps) pod limit {targetMb:0.#} MB...");
             var (ok2, err2) = isMultiSeg
-                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, onProgress, "Korekta pod limit Discorda...")
-                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, onProgress, "Korekta pod limit Discorda...");
+                ? RunMultiSegmentPass(inputPath, outPath, segments, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, blurRegions, textOverlay, onProgress, "Korekta pod limit Discorda...")
+                : RunPass(inputPath, outPath, segments[0].start, segments[0].end - segments[0].start, outDur, plan, adjKbps, crop, trackCount, trackMix, muteSegments, muteAudio, spd, audioFadeSec, keepSeparateTracks, blurRegions, textOverlay, onProgress, "Korekta pod limit Discorda...");
             if (!ok2) throw new InvalidOperationException("Błąd korekty rozmiaru: " + err2.Trim());
             actualSize = new FileInfo(outPath).Length;
             plan.video_kbps = adjKbps;
@@ -415,19 +460,156 @@ public static class CompressorEngine
         return new List<KeepSegmentItem> { new() { start = Math.Max(0, start), end = Math.Max(start + 0.5, end) } };
     }
 
+    private static string EscapeDrawText(string raw)
+    {
+        // Replace straight single quotes with typographic right quote to guarantee safe filtergraph quoting
+        string s = raw.Replace("\r", " ").Replace("\n", " ").Replace("'", "\u2019").Trim();
+        if (s.Length > 140) s = s[..140];
+        s = s.Replace("\\", "\\\\")
+             .Replace(":", "\\:")
+             .Replace("%", "\\%");
+        return s;
+    }
+
+    /// <summary>Builds full video filtergraph supporting 9:16-blur background, region blur/pixelate censor boxes, and punchline text overlay.</summary>
+    private static List<string> BuildVideoFilterGraph(
+        string inLabel, string outLabel, CompressionPlan plan, (int cw, int ch, int cx, int cy) crop,
+        double speed, double trimStart, List<BlurRegionItem>? blurRegions, TextOverlayItem? textOverlay)
+    {
+        var chains = new List<string>();
+        string cur = "[vbase]";
+
+        if (plan.aspect_ratio == "9:16-blur")
+        {
+            var pre = new List<string>();
+            if (Math.Abs(speed - 1.0) > 0.01)
+                pre.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
+            pre.Add($"fps={plan.out_fps}");
+            pre.Add("format=yuv420p");
+
+            chains.Add($"{inLabel}{string.Join(",", pre)},split[vbg0][vfg0]");
+            // Downscale -> boxblur -> upscale background for silky bokeh at 10x speed and zero boxblur radius errors
+            chains.Add($"[vbg0]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=12:2,scale={plan.out_width}:{plan.out_height}:flags=bilinear,eq=brightness=-0.08[vbg]");
+            chains.Add($"[vfg0]scale={plan.out_width}:-2:force_original_aspect_ratio=decrease:flags=lanczos[vfg]");
+            chains.Add($"[vbg][vfg]overlay=(W-w)/2:(H-h)/2:shortest=1{cur}");
+        }
+        else
+        {
+            var vf = new List<string>();
+            if (plan.aspect_ratio != "original") vf.Add($"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}");
+            if (Math.Abs(speed - 1.0) > 0.01)
+                vf.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
+            vf.Add($"scale={plan.out_width}:{plan.out_height}:flags=lanczos");
+            vf.Add($"fps={plan.out_fps}");
+            chains.Add($"{inLabel}{string.Join(",", vf)}{cur}");
+        }
+
+        // Region Blur / Pixelate Censor boxes
+        if (blurRegions != null && blurRegions.Count > 0)
+        {
+            int idx = 0;
+            foreach (var reg in blurRegions)
+            {
+                if (reg.w < 0.01 || reg.h < 0.01) continue;
+                int rx = Math.Clamp((int)Math.Round(reg.x * plan.out_width), 0, Math.Max(0, plan.out_width - 8));
+                int ry = Math.Clamp((int)Math.Round(reg.y * plan.out_height), 0, Math.Max(0, plan.out_height - 8));
+                int rw = Even(Math.Clamp((int)Math.Round(reg.w * plan.out_width), 8, plan.out_width - rx));
+                int rh = Even(Math.Clamp((int)Math.Round(reg.h * plan.out_height), 8, plan.out_height - ry));
+                if (rw < 8 || rh < 8) continue;
+
+                string enableStr = "";
+                if (reg.start.HasValue && reg.end.HasValue && reg.end.Value > reg.start.Value)
+                {
+                    double s = Math.Max(0, (reg.start.Value - trimStart) / speed);
+                    double e = Math.Max(s + 0.05, (reg.end.Value - trimStart) / speed);
+                    enableStr = $":enable='between(t,{s.ToString("0.000", CultureInfo.InvariantCulture)},{e.ToString("0.000", CultureInfo.InvariantCulture)})'";
+                }
+
+                string mLbl = $"[vbm{idx}]";
+                string rLbl = $"[vbr{idx}]";
+                string fLbl = $"[vbf{idx}]";
+                string nextLbl = $"[vbo{idx}]";
+
+                chains.Add($"{cur}split{mLbl}{rLbl}");
+                if (string.Equals(reg.mode, "pixelate", StringComparison.OrdinalIgnoreCase))
+                {
+                    int pxW = Math.Max(4, rw / 14);
+                    int pxH = Math.Max(4, rh / 14);
+                    chains.Add($"{rLbl}crop={rw}:{rh}:{rx}:{ry},scale={pxW}:{pxH}:flags=neighbor,scale={rw}:{rh}:flags=neighbor{fLbl}");
+                }
+                else
+                {
+                    int minSide = Math.Min(rw, rh);
+                    if (minSide >= 24)
+                    {
+                        int lr = Math.Clamp(minSide / 5, 3, 18);
+                        int cr = Math.Clamp(lr / 2, 1, Math.Max(1, minSide / 5));
+                        chains.Add($"{rLbl}crop={rw}:{rh}:{rx}:{ry},boxblur=luma_radius={lr}:luma_power=2:chroma_radius={cr}:chroma_power=1{fLbl}");
+                    }
+                    else
+                    {
+                        chains.Add($"{rLbl}crop={rw}:{rh}:{rx}:{ry},gblur=sigma=10{fLbl}");
+                    }
+                }
+                chains.Add($"{mLbl}{fLbl}overlay={rx}:{ry}{enableStr}{nextLbl}");
+                cur = nextLbl;
+                idx++;
+            }
+        }
+
+        // Punchline Text Overlay (drawtext)
+        if (textOverlay != null && !string.IsNullOrWhiteSpace(textOverlay.text))
+        {
+            string escaped = EscapeDrawText(textOverlay.text);
+            if (!string.IsNullOrEmpty(escaped))
+            {
+                double sizeRatio = (textOverlay.size ?? "md").ToLowerInvariant() switch
+                {
+                    "sm" => 0.036,
+                    "lg" => 0.068,
+                    _ => 0.050
+                };
+                int fontSize = Math.Clamp((int)Math.Round(plan.out_height * sizeRatio), 18, 136);
+                string yExpr = (textOverlay.position ?? "bottom").ToLowerInvariant() switch
+                {
+                    "top" => "h*0.08",
+                    "center" => "(h-text_h)/2",
+                    _ => "h*0.86-text_h"
+                };
+
+                string enableStr = "";
+                if (textOverlay.start.HasValue && textOverlay.end.HasValue && textOverlay.end.Value > textOverlay.start.Value)
+                {
+                    double s = Math.Max(0, (textOverlay.start.Value - trimStart) / speed);
+                    double e = Math.Max(s + 0.05, (textOverlay.end.Value - trimStart) / speed);
+                    enableStr = $":enable='between(t,{s.ToString("0.000", CultureInfo.InvariantCulture)},{e.ToString("0.000", CultureInfo.InvariantCulture)})'";
+                }
+
+                string fontPath = File.Exists(@"C:\Windows\Fonts\segoeuib.ttf")
+                    ? "C\\:/Windows/Fonts/segoeuib.ttf"
+                    : "C\\:/Windows/Fonts/arialbd.ttf";
+
+                chains.Add($"{cur}drawtext=fontfile='{fontPath}':text='{escaped}':fontcolor=white:fontsize={fontSize}:borderw=3:bordercolor=black@0.85:shadowcolor=black@0.65:shadowx=2:shadowy=2:x=(w-text_w)/2:y={yExpr}{enableStr}[vtxt]");
+                cur = "[vtxt]";
+            }
+        }
+
+        // Rename final pad to requested outLabel
+        if (chains.Count > 0 && chains[^1].EndsWith(cur))
+            chains[^1] = chains[^1][..^cur.Length] + outLabel;
+        else
+            chains.Add($"{cur}null{outLabel}");
+
+        return chains;
+    }
+
     private static (bool Ok, string Err) RunPass(
         string inputPath, string outputPath, double start, double srcDur, double outDur, CompressionPlan plan, int videoKbps,
         (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix,
         List<MuteSegmentItem> muteSegments, bool muteAudio, double speed, double audioFadeSec, bool keepSeparateTracks,
+        List<BlurRegionItem>? blurRegions, TextOverlayItem? textOverlay,
         Action<double, string>? onProgress, string stage)
     {
-        var vf = new List<string>();
-        if (plan.aspect_ratio != "original") vf.Add($"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}");
-        if (Math.Abs(speed - 1.0) > 0.01)
-            vf.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
-        vf.Add($"scale={plan.out_width}:{plan.out_height}:flags=lanczos");
-        vf.Add($"fps={plan.out_fps}");
-
         var args = new List<string>
         {
             "-hide_banner", "-loglevel", "error", "-y",
@@ -438,13 +620,14 @@ public static class CompressorEngine
 
         if (plan.output_format == "gif")
         {
-            string fc = $"[0:v]{string.Join(",", vf)},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]";
-            args.AddRange(new[] { "-filter_complex", fc, "-map", "[vout]", "-an", "-progress", "pipe:1", "-nostats", outputPath });
+            var vChains = BuildVideoFilterGraph("[0:v]", "[vpregif]", plan, crop, speed, start, blurRegions, textOverlay);
+            vChains.Add("[vpregif]split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]");
+            args.AddRange(new[] { "-filter_complex", string.Join(";", vChains), "-map", "[vout]", "-an", "-progress", "pipe:1", "-nostats", outputPath });
             return ExecProgress(args, outDur, outputPath, onProgress, stage);
         }
 
         var (audioFc, audioMaps, audioTitles) = BuildAudioFilter(trackCount, trackMix, muteSegments, start, outDur, muteAudio || plan.audio_kbps <= 0, speed, audioFadeSec, keepSeparateTracks);
-        var fcParts = new List<string> { $"[0:v]{string.Join(",", vf)}[vout]" };
+        var fcParts = BuildVideoFilterGraph("[0:v]", "[vout]", plan, crop, speed, start, blurRegions, textOverlay);
         if (audioFc != null) fcParts.Add(audioFc);
 
         args.AddRange(new[] { "-filter_complex", string.Join(";", fcParts), "-map", "[vout]" });
@@ -462,7 +645,9 @@ public static class CompressorEngine
     private static (bool Ok, string Err) RunMultiSegmentPass(
         string inputPath, string outputPath, List<KeepSegmentItem> segments, double outDur, CompressionPlan plan, int videoKbps,
         (int cw, int ch, int cx, int cy) crop, int trackCount, List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
-        bool muteAudio, double speed, double audioFadeSec, Action<double, string>? onProgress, string stage)
+        bool muteAudio, double speed, double audioFadeSec,
+        List<BlurRegionItem>? blurRegions, TextOverlayItem? textOverlay,
+        Action<double, string>? onProgress, string stage)
     {
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath };
         var fc = new List<string>();
@@ -481,13 +666,6 @@ public static class CompressorEngine
         }
 
         var concatIns = new List<string>();
-        var postVf = new List<string>();
-        if (plan.aspect_ratio != "original") postVf.Add($"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}");
-        if (Math.Abs(speed - 1.0) > 0.01)
-            postVf.Add($"setpts={(1.0 / speed).ToString("0.0000", CultureInfo.InvariantCulture)}*PTS");
-        postVf.Add($"scale={plan.out_width}:{plan.out_height}:flags=lanczos");
-        postVf.Add($"fps={plan.out_fps}");
-
         string atempo = BuildAtempoChain(speed);
 
         for (int i = 0; i < segments.Count; i++)
@@ -506,7 +684,7 @@ public static class CompressorEngine
         if (hasA)
         {
             fc.Add($"{string.Join("", concatIns)}concat=n={segments.Count}:v=1:a=1[vcat][acat]");
-            fc.Add($"[vcat]{string.Join(",", postVf)}[vout]");
+            fc.AddRange(BuildVideoFilterGraph("[vcat]", "[vout]", plan, crop, speed, 0, blurRegions, textOverlay));
 
             var aPost = new List<string>();
             if (!string.IsNullOrEmpty(atempo)) aPost.Add(atempo);
@@ -527,12 +705,13 @@ public static class CompressorEngine
             fc.Add($"{string.Join("", concatIns)}concat=n={segments.Count}:v=1:a=0[vcat]");
             if (plan.output_format == "gif")
             {
-                fc.Add($"[vcat]{string.Join(",", postVf)},split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]");
+                fc.AddRange(BuildVideoFilterGraph("[vcat]", "[vpregif]", plan, crop, speed, 0, blurRegions, textOverlay));
+                fc.Add("[vpregif]split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3[vout]");
                 args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-an" });
             }
             else
             {
-                fc.Add($"[vcat]{string.Join(",", postVf)}[vout]");
+                fc.AddRange(BuildVideoFilterGraph("[vcat]", "[vout]", plan, crop, speed, 0, blurRegions, textOverlay));
                 args.AddRange(new[] { "-filter_complex", string.Join(";", fc), "-map", "[vout]", "-an" });
                 AppendCodecArgs(args, plan, videoKbps, false, new());
             }
@@ -787,6 +966,81 @@ public static class CompressorEngine
 
         if (deleteOriginal) Win32Helpers.MoveToRecycleBin(inputPath);
         return (Path.GetFullPath(outPath), outName, oldBytes, newBytes, encoder, activeTracks.Count, stripped, false, Math.Round(sw.Elapsed.TotalSeconds, 2));
+    }
+
+    /// <summary>Exports audio-only (MP3 / OGG / WAV) honoring track mix, solo/mute, denoise & ducking — with 1-click Discord Soundboard preset (≤5.0s, loudnorm, ≤512 KB).</summary>
+    public static (string OutputPath, string Filename, long SizeBytes, double DurationSec, double ElapsedSec) ExportAudioSoundboard(
+        string inputPath, string exportDir, string gameName,
+        double start, double end, int trackCount,
+        List<TrackMixItem> trackMix, List<MuteSegmentItem> muteSegments,
+        string format = "mp3", bool soundboardPreset = true, double speed = 1.0, double audioFadeSec = 0.0)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("Plik klipu nie istnieje", inputPath);
+        if (trackCount <= 0) throw new InvalidOperationException("Ten klip nie posiada ścieżek audio.");
+
+        var sw = Stopwatch.StartNew();
+        double spd = Math.Clamp(speed, 0.25, 2.0);
+        double srcDur = Math.Max(0.25, end - start);
+        if (soundboardPreset) srcDur = Math.Min(srcDur, 5.0 * spd);
+        double outDur = Math.Max(0.2, srcDur / spd);
+
+        string fmt = (format ?? "mp3").ToLowerInvariant();
+        if (fmt is not ("mp3" or "ogg" or "wav")) fmt = "mp3";
+        if (soundboardPreset && fmt == "wav") fmt = "mp3"; // WAV would exceed Discord's 512 KB limit
+
+        var (audioFc, audioMaps, _) = BuildAudioFilter(trackCount, trackMix, muteSegments, start, outDur, false, spd, audioFadeSec, keepSeparateTracks: false);
+        if (audioFc == null || audioMaps.Count == 0)
+            throw new InvalidOperationException("Wszystkie ścieżki audio są wyciszone. Odcisz co najmniej jedną ścieżkę.");
+
+        if (soundboardPreset)
+            audioFc = audioFc.Replace("[aout]", "[apre]") + ";[apre]loudnorm=I=-14:TP=-1.5:LRA=11[aout]";
+
+        Directory.CreateDirectory(exportDir);
+        string safeGame = Sanitize(gameName);
+        string safeStem = Sanitize(Path.GetFileNameWithoutExtension(inputPath));
+        if (safeStem.Length > 24) safeStem = safeStem[..24];
+        string tag = soundboardPreset ? "soundboard" : "audio";
+        string outName = $"{safeGame}_{safeStem}_{tag}_{DateTime.Now:HHmmss}.{fmt}";
+        string outPath = Path.Combine(exportDir, outName);
+
+        var args = new List<string>
+        {
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", Math.Max(start, 0).ToString("0.000", CultureInfo.InvariantCulture),
+            "-i", inputPath,
+            "-t", srcDur.ToString("0.000", CultureInfo.InvariantCulture),
+            "-vn",
+            "-filter_complex", audioFc,
+            "-map", "[aout]"
+        };
+
+        if (fmt == "ogg")
+            args.AddRange(new[] { "-c:a", "libopus", "-b:a", soundboardPreset ? "96k" : "160k", "-ac", "2" });
+        else if (fmt == "wav")
+            args.AddRange(new[] { "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2" });
+        else
+            args.AddRange(new[] { "-c:a", "libmp3lame", "-b:a", soundboardPreset ? "128k" : "192k", "-ac", "2" });
+
+        args.Add(outPath);
+
+        var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(60_000);
+        if (p.ExitCode != 0 || !File.Exists(outPath) || new FileInfo(outPath).Length < 512)
+        {
+            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+            throw new InvalidOperationException("Błąd eksportu audio: " + err.Trim());
+        }
+
+        long sz = new FileInfo(outPath).Length;
+        return (Path.GetFullPath(outPath), outName, sz, Math.Round(outDur, 2), Math.Round(sw.Elapsed.TotalSeconds, 2));
     }
 
     private static (bool Ok, string Err) ExecProgress(List<string> args, double dur, string outputPath, Action<double, string>? onProgress, string stage)

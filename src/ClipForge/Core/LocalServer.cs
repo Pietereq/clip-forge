@@ -252,6 +252,9 @@ public sealed class LocalServer : IDisposable
                     windhawk_color = wh,
                     accent_color = GetActiveAccent(cfg),
                     default_target_mb = cfg.DefaultTargetMb,
+                    discord_webhook_url = cfg.DiscordWebhookUrl,
+                    catbox_userhash = cfg.CatboxUserHash,
+                    game_profiles = cfg.GameProfiles,
                     recorder_config = cfg.Recorder,
                     recorder_state = Recorder.Status()
                 });
@@ -288,6 +291,26 @@ public sealed class LocalServer : IDisposable
                     cfg.GroupedAudioMixer = vGam.GetBoolean();
                 if (root.TryGetProperty("default_export_codec", out var vEc) && vEc.GetString() is string ec)
                     cfg.DefaultExportCodec = ec;
+                if (root.TryGetProperty("discord_webhook_url", out var vWh) && vWh.ValueKind == JsonValueKind.String)
+                    cfg.DiscordWebhookUrl = (vWh.GetString() ?? "").Trim();
+                if (root.TryGetProperty("catbox_userhash", out var vCh) && vCh.ValueKind == JsonValueKind.String)
+                    cfg.CatboxUserHash = (vCh.GetString() ?? "").Trim();
+                if (root.TryGetProperty("game_profiles", out var vGp) && vGp.ValueKind == JsonValueKind.Array)
+                {
+                    var parsed = JsonSerializer.Deserialize<List<GameProfile>>(vGp.GetRawText(), _json) ?? new();
+                    cfg.GameProfiles = parsed
+                        .Where(p => !string.IsNullOrWhiteSpace(p.GameName))
+                        .Select(p => new GameProfile
+                        {
+                            GameName = p.GameName.Trim(),
+                            Resolution = string.IsNullOrWhiteSpace(p.Resolution) ? "1080p" : p.Resolution,
+                            Fps = Math.Clamp(p.Fps <= 0 ? 60 : p.Fps, 15, 120),
+                            Quality = string.IsNullOrWhiteSpace(p.Quality) ? "high" : p.Quality,
+                            BufferSeconds = Math.Clamp(p.BufferSeconds <= 0 ? 60 : p.BufferSeconds, 30, 7200),
+                            MuteMedia = p.MuteMedia
+                        })
+                        .ToList();
+                }
                 if (root.TryGetProperty("recorder", out var vRec) && vRec.ValueKind == JsonValueKind.Object)
                 {
                     string oldHk = $"{cfg.Recorder.Hotkey}|{cfg.Recorder.SecondaryHotkey}|{cfg.Recorder.MarkerHotkey}";
@@ -872,6 +895,10 @@ public sealed class LocalServer : IDisposable
                     ? JsonSerializer.Deserialize<List<MuteSegmentItem>>(ms.GetRawText(), _json) ?? new() : new();
                 var keepSegs = r.TryGetProperty("keep_segments", out var ks) && ks.ValueKind == JsonValueKind.Array
                     ? JsonSerializer.Deserialize<List<KeepSegmentItem>>(ks.GetRawText(), _json) : null;
+                var blurRegs = r.TryGetProperty("blur_regions", out var br) && br.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<BlurRegionItem>>(br.GetRawText(), _json) : null;
+                var txtOv = r.TryGetProperty("text_overlay", out var to) && to.ValueKind == JsonValueKind.Object
+                    ? JsonSerializer.Deserialize<TextOverlayItem>(to.GetRawText(), _json) : null;
 
                 string jobId = Guid.NewGuid().ToString("N")[..10];
                 var result = CompressorEngine.Compress(
@@ -879,7 +906,8 @@ public sealed class LocalServer : IDisposable
                     clip.width, clip.height, clip.fps, clip.has_audio, clip.audio_tracks.Count,
                     targetMb, fmt, ar, cropX, mute, trackMix, muteSegs, maxH, maxFps, cfg.PreferNvenc,
                     (pct, stage) => Broadcast(new { type = "compress_progress", job_id = jobId, clip_id = clip.id, percent = Math.Round(pct, 1), stage }),
-                    videoCodec: vCodec, speed: speed, audioFadeSec: fadeSec, keepSeparateTracks: keepSep, keepSegments: keepSegs
+                    videoCodec: vCodec, speed: speed, audioFadeSec: fadeSec, keepSeparateTracks: keepSep, keepSegments: keepSegs,
+                    blurRegions: blurRegs, textOverlay: txtOv
                 );
 
                 bool copied = copyClip && Win32Helpers.CopyFileToClipboard(result.output_path);
@@ -906,6 +934,89 @@ public sealed class LocalServer : IDisposable
                 var history = Db.AddExport(entry);
                 await SendJson(res, new { ok = true, copied_to_clipboard = copied, export = entry, result, history });
                 return;
+            }
+
+            if (method == "POST" && path == "/api/clips/export-audio")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                var clip = Scanner.GetClip(r.GetProperty("clip_id").GetString() ?? "");
+                if (clip == null) { res.StatusCode = 404; res.Close(); return; }
+
+                var cfg = ConfigStore.Load();
+                double start = Math.Max(0, r.GetProperty("start").GetDouble());
+                double end = Math.Min(clip.duration > 0 ? clip.duration : r.GetProperty("end").GetDouble(), r.GetProperty("end").GetDouble());
+                string fmt = r.TryGetProperty("format", out var of) ? of.GetString() ?? "mp3" : "mp3";
+                bool sbPreset = !r.TryGetProperty("soundboard_preset", out var sbp) || sbp.GetBoolean();
+                double speed = r.TryGetProperty("speed", out var sp) && sp.ValueKind == JsonValueKind.Number ? sp.GetDouble() : 1.0;
+                double fadeSec = r.TryGetProperty("audio_fade_sec", out var af) && af.ValueKind == JsonValueKind.Number ? af.GetDouble() : 0.0;
+                bool copyClip = !r.TryGetProperty("copy_to_clipboard", out var cp) || cp.GetBoolean();
+
+                var trackMix = r.TryGetProperty("track_mix", out var tmx) && tmx.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<TrackMixItem>>(tmx.GetRawText(), _json) ?? new() : new();
+                var muteSegs = r.TryGetProperty("mute_segments", out var ms) && ms.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<List<MuteSegmentItem>>(ms.GetRawText(), _json) ?? new() : new();
+
+                var (outPath, fileName, sz, dur, elapsed) = CompressorEngine.ExportAudioSoundboard(
+                    clip.path, cfg.ExportDir, clip.game_name, start, end, clip.audio_tracks.Count,
+                    trackMix, muteSegs, fmt, sbPreset, speed, fadeSec
+                );
+                bool copied = copyClip && Win32Helpers.CopyFileToClipboard(outPath);
+                await SendJson(res, new
+                {
+                    ok = true,
+                    output_path = outPath,
+                    filename = fileName,
+                    size_bytes = sz,
+                    size_kb = Math.Round(sz / 1024.0, 1),
+                    duration = dur,
+                    elapsed_sec = elapsed,
+                    soundboard_preset = sbPreset,
+                    copied_to_clipboard = copied
+                });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/share/upload")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                string target = r.TryGetProperty("target", out var tEl) ? (tEl.GetString() ?? "catbox").ToLowerInvariant() : "catbox";
+                string filePath = r.TryGetProperty("path", out var pEl) && pEl.ValueKind == JsonValueKind.String ? (pEl.GetString() ?? "") : "";
+                string gameName = r.TryGetProperty("game_name", out var gEl) && gEl.ValueKind == JsonValueKind.String ? (gEl.GetString() ?? "Clip Forge") : "Clip Forge";
+                string title = r.TryGetProperty("title", out var tiEl) && tiEl.ValueKind == JsonValueKind.String ? (tiEl.GetString() ?? "") : "";
+
+                if (string.IsNullOrWhiteSpace(filePath) && r.TryGetProperty("clip_id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String)
+                {
+                    var clip = Scanner.GetClip(cidEl.GetString() ?? "");
+                    if (clip == null) { res.StatusCode = 404; await SendJson(res, new { detail = "Klip nie istnieje" }); return; }
+                    filePath = clip.path;
+                    if (string.IsNullOrWhiteSpace(title)) title = clip.title;
+                    gameName = clip.game_name;
+                }
+
+                if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                {
+                    res.StatusCode = 400;
+                    await SendJson(res, new { detail = "Plik do wysłania nie istnieje" });
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(title)) title = Path.GetFileNameWithoutExtension(filePath);
+
+                var cfg = ConfigStore.Load();
+                if (target == "webhook")
+                {
+                    string? fallbackUrl = await ShareService.SendToDiscordWebhookAsync(filePath, cfg.DiscordWebhookUrl, gameName, title, cfg.CatboxUserHash);
+                    await SendJson(res, new { ok = true, target = "webhook", url = fallbackUrl, used_catbox = !string.IsNullOrEmpty(fallbackUrl) });
+                    return;
+                }
+                else
+                {
+                    string url = await ShareService.UploadToCatboxAsync(filePath, cfg.CatboxUserHash);
+                    bool copied = Win32Helpers.CopyTextToClipboard(url);
+                    await SendJson(res, new { ok = true, target = "catbox", url, copied });
+                    return;
+                }
             }
 
             if (method == "POST" && path == "/api/clipboard/copy")
@@ -964,7 +1075,8 @@ public sealed class LocalServer : IDisposable
         if (el.TryGetProperty("video_codec", out var pVc) && pVc.GetString() is string vc) rec.VideoCodec = vc;
         if (el.TryGetProperty("audio_codec", out var pAc) && pAc.GetString() is string ac) rec.AudioCodec = ac;
         if (el.TryGetProperty("strip_silent_tracks", out var pSst)) rec.StripSilentTracks = pSst.GetBoolean();
-        if (el.TryGetProperty("buffer_seconds", out var p8)) rec.BufferSeconds = Math.Clamp(p8.GetInt32(), 30, 1800);
+        if (el.TryGetProperty("mic_live_denoise", out var pMld)) rec.MicLiveDenoise = pMld.GetBoolean();
+        if (el.TryGetProperty("buffer_seconds", out var p8)) rec.BufferSeconds = Math.Clamp(p8.GetInt32(), 30, 7200);
         if (el.TryGetProperty("ram_buffer", out var pRb)) rec.RamBuffer = pRb.GetBoolean();
         if (el.TryGetProperty("buffer_storage_mode", out var pBsm) && pBsm.GetString() is string bsm)
             rec.BufferStorageMode = bsm is "auto" or "ram" or "disk" ? bsm : "auto";
@@ -974,7 +1086,7 @@ public sealed class LocalServer : IDisposable
             rec.DiskBufferDir = dbd;
         if (el.TryGetProperty("hotkey", out var p9) && p9.GetString() is string hk) rec.Hotkey = hk;
         if (el.TryGetProperty("secondary_hotkey", out var pHk2) && pHk2.GetString() is string hk2) rec.SecondaryHotkey = hk2;
-        if (el.TryGetProperty("secondary_buffer_seconds", out var pSb2)) rec.SecondaryBufferSeconds = Math.Clamp(pSb2.GetInt32(), 10, 1800);
+        if (el.TryGetProperty("secondary_buffer_seconds", out var pSb2)) rec.SecondaryBufferSeconds = Math.Clamp(pSb2.GetInt32(), 10, 7200);
         if (el.TryGetProperty("marker_hotkey", out var pMk) && pMk.GetString() is string mk) rec.MarkerHotkey = mk;
         if (el.TryGetProperty("auto_capture_all_apps", out var p10)) rec.AutoCaptureAllApps = p10.GetBoolean();
         if (el.TryGetProperty("dynamic_audio_refresh", out var pDar)) rec.DynamicAudioRefresh = pDar.GetBoolean();

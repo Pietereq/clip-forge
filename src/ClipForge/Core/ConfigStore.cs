@@ -4,6 +4,16 @@ using System.Text.Json.Serialization;
 
 namespace ClipForge.Core;
 
+public sealed class GameProfile
+{
+    [JsonPropertyName("game_name")] public string GameName { get; set; } = "";
+    [JsonPropertyName("resolution")] public string Resolution { get; set; } = "1080p";
+    [JsonPropertyName("fps")] public int Fps { get; set; } = 60;
+    [JsonPropertyName("quality")] public string Quality { get; set; } = "high";
+    [JsonPropertyName("buffer_seconds")] public int BufferSeconds { get; set; } = 60;
+    [JsonPropertyName("mute_media")] public bool MuteMedia { get; set; } = false;
+}
+
 public sealed class RecorderConfig
 {
     [JsonPropertyName("capture_mode")] public string CaptureMode { get; set; } = "monitor"; // "monitor" | "all_screens" | "window"
@@ -16,6 +26,7 @@ public sealed class RecorderConfig
     [JsonPropertyName("video_codec")] public string VideoCodec { get; set; } = "auto"; // "auto" (AV1/HEVC/H264) | "av1" | "hevc" | "h264"
     [JsonPropertyName("audio_codec")] public string AudioCodec { get; set; } = "opus"; // "opus" (96k VBR, ~0k on silence) | "aac" (128k)
     [JsonPropertyName("strip_silent_tracks")] public bool StripSilentTracks { get; set; } = true;
+    [JsonPropertyName("mic_live_denoise")] public bool MicLiveDenoise { get; set; } = false;
     [JsonPropertyName("buffer_seconds")] public int BufferSeconds { get; set; } = 60;
     [JsonPropertyName("ram_buffer")] public bool RamBuffer { get; set; } = true;
     [JsonPropertyName("buffer_storage_mode")] public string BufferStorageMode { get; set; } = "auto"; // "auto" | "ram" | "disk"
@@ -65,6 +76,9 @@ public sealed class AppConfig
     [JsonPropertyName("sync_windhawk_accent")] public bool SyncWindhawkAccent { get; set; } = false;
     [JsonPropertyName("accent_mode")] public string AccentMode { get; set; } = "theme";  // theme | custom
     [JsonPropertyName("accent_fallback")] public string AccentFallback { get; set; } = "#e4e4e7";
+    [JsonPropertyName("discord_webhook_url")] public string DiscordWebhookUrl { get; set; } = "";
+    [JsonPropertyName("catbox_userhash")] public string CatboxUserHash { get; set; } = "";
+    [JsonPropertyName("game_profiles")] public List<GameProfile> GameProfiles { get; set; } = new();
     [JsonPropertyName("recorder")] public RecorderConfig Recorder { get; set; } = new();
 }
 
@@ -110,6 +124,7 @@ public static class ConfigStore
                 cfg.WatchFolders.Insert(0, recFull);
 
             if (string.IsNullOrWhiteSpace(cfg.ExportDir)) cfg.ExportDir = AppPaths.ExportsDir;
+            cfg.GameProfiles ??= new();
             cfg.Recorder ??= new RecorderConfig();
             return cfg;
         }

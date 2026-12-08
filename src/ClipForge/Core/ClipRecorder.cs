@@ -45,6 +45,7 @@ public sealed class ClipRecorder : IDisposable
     private string _lastError = "";
     private string? _lastSavedPath;
     private string _detectedGame = "";
+    private string _activeProfileName = "";
     private string _lastRefreshedGame = "";
     private bool _pausedByDrm;
     private string _pauseReason = "";
@@ -233,6 +234,7 @@ public sealed class ClipRecorder : IDisposable
                 last_error = _lastError,
                 last_saved_path = _lastSavedPath,
                 detected_game = _detectedGame,
+                active_profile = _activeProfileName,
                 paused_drm = _pausedByDrm,
                 pause_reason = _pauseReason,
                 markers_count = _markers.Count,
@@ -283,7 +285,7 @@ public sealed class ClipRecorder : IDisposable
         var recCfg = cfg.Recorder;
         var fg = Win32Helpers.GetForegroundAppInfo();
 
-        // 1. Detect active game name
+        // 1. Detect active game name & Per-Game Auto-Profile check
         string? game = Win32Helpers.DetectActiveGameName(fg, _catalog, out bool isGame);
         bool gameChanged = false;
         if (isGame && !string.IsNullOrWhiteSpace(game))
@@ -294,6 +296,21 @@ public sealed class ClipRecorder : IDisposable
                 _detectedGame = game;
                 gameChanged = true;
                 if (_mode != "idle") EmitState();
+            }
+        }
+
+        // Apply matching Per-Game Profile automatically when game changes while Replay is active!
+        if (gameChanged && _mode == "replay" && !_pausedByDrm && cfg.GameProfiles != null && cfg.GameProfiles.Count > 0)
+        {
+            var matchedProf = cfg.GameProfiles.FirstOrDefault(p =>
+                !string.IsNullOrWhiteSpace(p.GameName) &&
+                (string.Equals(p.GameName, _detectedGame, StringComparison.OrdinalIgnoreCase) ||
+                 _detectedGame.Contains(p.GameName, StringComparison.OrdinalIgnoreCase)));
+            if (matchedProf != null && !string.Equals(_activeProfileName, matchedProf.GameName, StringComparison.OrdinalIgnoreCase))
+            {
+                _activeProfileName = matchedProf.GameName;
+                var tuned = CloneWithProfile(recCfg, matchedProf);
+                try { Start("replay", tuned, _activeManualApps); return; } catch { }
             }
         }
 
@@ -429,6 +446,19 @@ public sealed class ClipRecorder : IDisposable
         }
     }
 
+    private static readonly string[] MediaAppKeywords = { "spotify", "chrome", "firefox", "edge", "zen", "opera", "brave", "vivaldi", "vlc", "music", "itunes" };
+
+    private static RecorderConfig CloneWithProfile(RecorderConfig baseCfg, GameProfile p)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(baseCfg);
+        var copy = System.Text.Json.JsonSerializer.Deserialize<RecorderConfig>(json) ?? new RecorderConfig();
+        if (!string.IsNullOrWhiteSpace(p.Resolution)) copy.Resolution = p.Resolution;
+        if (p.Fps is 30 or 60 or 120) copy.Fps = p.Fps;
+        if (!string.IsNullOrWhiteSpace(p.Quality)) copy.Quality = p.Quality;
+        if (p.BufferSeconds >= 30) copy.BufferSeconds = Math.Clamp(p.BufferSeconds, 30, 7200);
+        return copy;
+    }
+
     public object Start(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps = null)
     {
         return StartWithFallback(mode, settings, manualSelectedApps, forceGdiFallback: false);
@@ -462,10 +492,22 @@ public sealed class ClipRecorder : IDisposable
             string jobTag = Guid.NewGuid().ToString("N")[..8];
             var audioInputs = new List<(string PipePath, string Label)>();
 
-            // 1. AUTO-CAPTURE ALL ACTIVE AUDIO APPS (cleanly filtered!) or Manual Selected Apps
+            // 1. AUTO-CAPTURE ALL ACTIVE AUDIO APPS (cleanly filtered + Per-Game MuteMedia support!) or Manual Selected Apps
+            var cfgForProf = ConfigStore.Load();
+            var activeProf = cfgForProf.GameProfiles?.FirstOrDefault(p =>
+                !string.IsNullOrWhiteSpace(p.GameName) && !string.IsNullOrWhiteSpace(_detectedGame) &&
+                (string.Equals(p.GameName, _detectedGame, StringComparison.OrdinalIgnoreCase) ||
+                 _detectedGame.Contains(p.GameName, StringComparison.OrdinalIgnoreCase)));
+            bool muteMediaApps = activeProf?.MuteMedia == true;
+            if (activeProf != null) _activeProfileName = activeProf.GameName;
+
             var targetApps = new List<AudioAppItem>();
             if (settings.AutoCaptureAllApps)
-                targetApps = WasapiEngine.ListAudioApps(excludeSystemNoise: true).Take(6).ToList();
+            {
+                targetApps = WasapiEngine.ListAudioApps(excludeSystemNoise: true)
+                    .Where(a => !muteMediaApps || !MediaAppKeywords.Any(kw => a.name.Contains(kw, StringComparison.OrdinalIgnoreCase) || a.process.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+                    .Take(6).ToList();
+            }
             else if (manualSelectedApps != null && manualSelectedApps.Count > 0)
                 targetApps = manualSelectedApps.Take(6).ToList();
 
@@ -570,6 +612,14 @@ public sealed class ClipRecorder : IDisposable
 
             if (audioInputs.Count > 0)
             {
+                // Optional live Microphone Noise Gate / Denoise directly during recording!
+                if (settings.MicLiveDenoise)
+                {
+                    int micIdx = audioInputs.FindIndex(a => a.Label.Equals("Mikrofon", StringComparison.OrdinalIgnoreCase));
+                    if (micIdx >= 0)
+                        args.AddRange(new[] { $"-filter:a:{micIdx}", "highpass=f=85,afftdn=nf=-25:tn=1" });
+                }
+
                 if (aCodec == "aac")
                     args.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
                 else
@@ -845,7 +895,7 @@ public sealed class ClipRecorder : IDisposable
             if (_mode != "replay")
                 throw new InvalidOperationException("Bufor Replay nie jest włączony");
 
-            int secs = Math.Clamp(customSeconds ?? _activeSettings.BufferSeconds, 10, 1800);
+            int secs = Math.Clamp(customSeconds ?? _activeSettings.BufferSeconds, 10, 7200);
             var cfg = ConfigStore.Load();
             Directory.CreateDirectory(cfg.RecordingsDir);
             string ts = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
@@ -1071,6 +1121,26 @@ public sealed class ClipRecorder : IDisposable
 
         if (s.CaptureMode == "window" && !string.IsNullOrWhiteSpace(s.WindowTitle))
         {
+            // Prefer GPU DXGI ddagrab cropped to the window's live monitor rect (works on DX12/Vulkan games with ZERO black screens!)
+            if (!forceGdiFallback && s.WindowHwnd != 0)
+            {
+                var winCrop = Win32Helpers.GetWindowMonitorCrop((IntPtr)s.WindowHwnd);
+                if (winCrop.HasValue)
+                {
+                    var (mIdx, ox, oy, cw, ch) = winCrop.Value;
+                    var wArgs = new List<string>
+                    {
+                        "-f", "lavfi",
+                        "-i", $"ddagrab=output_idx={mIdx}:offset_x={ox}:offset_y={oy}:video_size={cw}x{ch}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
+                    };
+                    var wVf = new List<string> { "hwdownload,format=bgra" };
+                    if (targetH.HasValue && ch > targetH.Value)
+                        wVf.Add($"scale=-2:{targetH.Value}:flags=fast_bilinear");
+                    wVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+                    return (wArgs, string.Join(",", wVf));
+                }
+            }
+
             var args = new List<string> { "-f", "gdigrab", "-framerate", fps.ToString(), "-draw_mouse", "1", "-i", $"title={s.WindowTitle}" };
             var vfs = new List<string>();
             if (targetH.HasValue) vfs.Add($"scale=-2:'min(ih,{targetH.Value})':flags=fast_bilinear");

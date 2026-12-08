@@ -689,8 +689,8 @@ html, body {
 .insp-section[open] .insp-summary .chev { transform: rotate(180deg); }
 .insp-body { padding: 0 15px 14px; display: flex; flex-direction: column; gap: 10px; }
 
-/* Aspect Cards (exact Screenshot 2 style) */
-.aspect-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+/* Aspect Cards */
+.aspect-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .aspect-card {
   display: flex;
   flex-direction: column;
@@ -1528,4 +1528,264 @@ html, body {
   display: block;
   font-size: 12.5px;
   margin-bottom: 2px;
+}
+
+/* ==================== v2.4.0 CREATOR SUITE, BLUR/TEXT, SOUNDBOARD, PROFILES & SESSIONS ==================== */
+.ar-blur-icon {
+  position: relative;
+  background: linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.22) 28%, currentColor 29%, currentColor 71%, rgba(255,255,255,0.22) 72%, rgba(255,255,255,0.22) 100%);
+}
+
+.blur916-badge {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: rgba(10, 12, 16, 0.78);
+  border: 1px solid var(--accent);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 6;
+  white-space: nowrap;
+}
+
+.video-wrapper.mode-916-blur {
+  padding: 32px 10px;
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.08), rgba(6, 7, 10, 0.92));
+  border: 1px dashed rgba(var(--accent-rgb), 0.55);
+  border-radius: 4px;
+}
+
+/* Interactive Blur / Pixelate Censor Boxes */
+.blur-boxes-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+}
+.blur-box-overlay {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+  border: 1.5px dashed var(--accent);
+  background: rgba(20, 24, 32, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  user-select: none;
+}
+.blur-box-overlay.mode-pixelate {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  background-image:
+    linear-gradient(45deg, rgba(255,255,255,0.12) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255,255,255,0.12) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.12) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.12) 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+.blur-box-tag {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #fff;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+.blur-box-del {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: none;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.blur-box-resize {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--accent);
+  border: 1px solid #090b10;
+  cursor: nwse-resize;
+}
+
+/* WYSIWYG Text Overlay Preview */
+.text-overlay-preview {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90%;
+  text-align: center;
+  font-family: "Segoe UI", "Inter", sans-serif;
+  font-weight: 800;
+  color: #fff;
+  text-shadow:
+    -2px -2px 0 #000,
+     2px -2px 0 #000,
+    -2px  2px 0 #000,
+     2px  2px 0 #000,
+     0    3px 6px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  z-index: 8;
+  line-height: 1.15;
+  word-break: break-word;
+}
+.text-overlay-preview.pos-top { top: 8%; }
+.text-overlay-preview.pos-center { top: 50%; transform: translate(-50%, -50%); }
+.text-overlay-preview.pos-bottom { bottom: 10%; }
+.text-overlay-preview.sz-sm { font-size: 16px; }
+.text-overlay-preview.sz-md { font-size: 24px; }
+.text-overlay-preview.sz-lg { font-size: 34px; }
+
+.blur-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Soundboard / Audio Export & Share URL Row */
+.soundboard-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.soundboard-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.share-url-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.share-url-row input {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 11px;
+  height: 26px;
+  padding: 2px 7px;
+}
+
+/* Active Game Profile Pill in Recorder */
+.profile-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(var(--accent-rgb), 0.16);
+  border: 1px solid rgba(var(--accent-rgb), 0.45);
+  color: var(--text-1);
+}
+
+/* Per-Game Auto-Profiles Manager in Settings */
+.game-profiles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.gp-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+.gp-item-info strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+.gp-item-info span {
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+.gp-add-box {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px dashed var(--border-strong);
+}
+.gp-add-grid {
+  display: grid;
+  grid-template-columns: 1.8fr 0.85fr 0.85fr 1fr 0.9fr;
+  gap: 6px;
+}
+@media (max-width: 720px) {
+  .gp-add-grid { grid-template-columns: 1fr 1fr; }
+}
+
+/* Sessions Timeline Gallery View */
+.sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 24px;
+}
+.session-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  overflow: hidden;
+}
+.session-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.session-title-wrap strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--text-1);
+}
+.session-title-wrap span {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.session-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.session-clips-grid {
+  padding: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
 }
