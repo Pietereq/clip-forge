@@ -49,11 +49,17 @@ public sealed class RecorderConfig
     [JsonPropertyName("drm_excluded_keywords")] public string DrmExcludedKeywords { get; set; } = "";
     [JsonPropertyName("hdr_tonemap")] public bool HdrTonemap { get; set; } = false;
     [JsonPropertyName("in_game_indicator")] public bool InGameIndicator { get; set; } = false;
+    [JsonPropertyName("voice_clip_enabled")] public bool VoiceClipEnabled { get; set; } = false;
+    [JsonPropertyName("voice_language")] public string VoiceLanguage { get; set; } = "pl"; // "pl" | "en"
+    [JsonPropertyName("voice_phrases")] public string VoicePhrases { get; set; } = "klipuj, zapisz klip, zapisz to, nagraj to, clip that";
+    [JsonPropertyName("voice_cooldown_seconds")] public int VoiceCooldownSeconds { get; set; } = 8;
+    [JsonPropertyName("voice_sensitivity")] public string VoiceSensitivity { get; set; } = "normal"; // "strict" | "normal" | "relaxed"
 }
 
 public sealed class AppConfig
 {
     [JsonPropertyName("watch_folders")] public List<string> WatchFolders { get; set; } = new();
+    [JsonPropertyName("dismissed_watch_folders")] public List<string> DismissedWatchFolders { get; set; } = new();
     [JsonPropertyName("recordings_dir")] public string RecordingsDir { get; set; } = AppPaths.RecordingsDir;
     [JsonPropertyName("export_dir")] public string ExportDir { get; set; } = AppPaths.ExportsDir;
     [JsonPropertyName("default_target_mb")] public double DefaultTargetMb { get; set; } = 10.0;
@@ -91,14 +97,153 @@ public static class ConfigStore
         PropertyNameCaseInsensitive = true
     };
 
+    public static List<string> DetectMedalFolders()
+    {
+        var found = new List<string>();
+        void TryAdd(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return;
+            try
+            {
+                string full = Path.GetFullPath(p.Trim());
+                if (Directory.Exists(full) && !found.Any(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase)))
+                    found.Add(full);
+            }
+            catch { }
+        }
+
+        // 1. Read Medal.tv's own settings.json (finds custom clip locations on any drive!)
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        foreach (var cfgFile in new[]
+        {
+            Path.Combine(appData, "Medal", "store", "settings.json"),
+            Path.Combine(appData, "Medal", "settings.json"),
+            Path.Combine(localAppData, "Medal", "store", "settings.json"),
+            Path.Combine(localAppData, "Medal", "settings.json")
+        })
+        {
+            if (!File.Exists(cfgFile)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(cfgFile));
+                ExtractMedalClipPaths(doc.RootElement, TryAdd);
+            }
+            catch { }
+        }
+
+        // 2. Standard Videos\Medal paths
+        string videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        string vMedalClips = Path.Combine(videos, "Medal", "Clips");
+        string vMedal = Path.Combine(videos, "Medal");
+        if (Directory.Exists(vMedalClips)) TryAdd(vMedalClips);
+        else if (Directory.Exists(vMedal)) TryAdd(vMedal);
+
+        // 3. Standard root drive Medal\Clips paths (C:\Medal\Clips, D:\Medal\Clips, ...)
+        try
+        {
+            foreach (var drv in DriveInfo.GetDrives())
+            {
+                if (drv.DriveType != DriveType.Fixed || !drv.IsReady) continue;
+                string root = drv.RootDirectory.FullName;
+                string dClips = Path.Combine(root, "Medal", "Clips");
+                string dMedal = Path.Combine(root, "Medal");
+                string dMedalClips = Path.Combine(root, "MedalClips");
+                if (Directory.Exists(dClips)) TryAdd(dClips);
+                else if (Directory.Exists(dMedalClips)) TryAdd(dMedalClips);
+                else if (Directory.Exists(dMedal)) TryAdd(dMedal);
+            }
+        }
+        catch { }
+
+        return found;
+    }
+
+    private static void ExtractMedalClipPaths(JsonElement el, Action<string?> onPath)
+    {
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in el.EnumerateObject())
+            {
+                string k = prop.Name.ToLowerInvariant();
+                if (prop.Value.ValueKind == JsonValueKind.String &&
+                    (k.Contains("clip") || k.Contains("rec")) &&
+                    (k.Contains("folder") || k.Contains("dir") || k.Contains("path") || k.Contains("location")))
+                {
+                    string? val = prop.Value.GetString();
+                    if (!string.IsNullOrWhiteSpace(val) && Path.IsPathRooted(val))
+                        onPath(val);
+                }
+                else if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                {
+                    ExtractMedalClipPaths(prop.Value, onPath);
+                }
+            }
+        }
+        else if (el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in el.EnumerateArray())
+                ExtractMedalClipPaths(item, onPath);
+        }
+    }
+
+    public static List<string> DetectExternalClipFolders()
+    {
+        var result = new List<string>();
+        string videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        string ss = Path.Combine(videos, "SteelSeries Moments");
+        if (Directory.Exists(ss)) result.Add(Path.GetFullPath(ss));
+
+        foreach (var mf in DetectMedalFolders())
+        {
+            if (!result.Any(x => string.Equals(x, mf, StringComparison.OrdinalIgnoreCase)))
+                result.Add(mf);
+        }
+        return result;
+    }
+
+    private static bool IsCoveredByExistingFolder(string candidate, List<string> existing)
+    {
+        string cand = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar);
+        foreach (var ex in existing)
+        {
+            string exFull = Path.GetFullPath(ex).TrimEnd(Path.DirectorySeparatorChar);
+            if (string.Equals(cand, exFull, StringComparison.OrdinalIgnoreCase)) return true;
+            if (cand.StartsWith(exFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     public static List<string> DetectDefaultWatchFolders()
     {
         var result = new List<string> { Path.GetFullPath(AppPaths.RecordingsDir) };
         string videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         string ss = Path.Combine(videos, "SteelSeries Moments");
         if (Directory.Exists(ss)) result.Add(Path.GetFullPath(ss));
-        else if (Directory.Exists(videos)) result.Add(Path.GetFullPath(videos));
+        foreach (var mf in DetectMedalFolders())
+        {
+            if (!IsCoveredByExistingFolder(mf, result)) result.Add(mf);
+        }
+        if (result.Count == 1 && Directory.Exists(videos)) result.Add(Path.GetFullPath(videos));
         return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Auto-discovers newly present Medal / SteelSeries folders and merges them unless previously dismissed by user.</summary>
+    public static List<string> MergeExternalFolders(AppConfig cfg, bool ignoreDismissed = false)
+    {
+        cfg.WatchFolders ??= new();
+        cfg.DismissedWatchFolders ??= new();
+        var added = new List<string>();
+        foreach (var ext in DetectExternalClipFolders())
+        {
+            if (!ignoreDismissed && cfg.DismissedWatchFolders.Any(d => string.Equals(Path.GetFullPath(d), ext, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (IsCoveredByExistingFolder(ext, cfg.WatchFolders))
+                continue;
+            cfg.WatchFolders.Add(ext);
+            added.Add(ext);
+        }
+        return added;
     }
 
     public static AppConfig Load()
@@ -123,9 +268,22 @@ public static class ConfigStore
             if (!cfg.WatchFolders.Any(f => string.Equals(Path.GetFullPath(f), recFull, StringComparison.OrdinalIgnoreCase)))
                 cfg.WatchFolders.Insert(0, recFull);
 
+            cfg.DismissedWatchFolders ??= new();
+            var newlyDetected = MergeExternalFolders(cfg, ignoreDismissed: false);
+
             if (string.IsNullOrWhiteSpace(cfg.ExportDir)) cfg.ExportDir = AppPaths.ExportsDir;
             cfg.GameProfiles ??= new();
             cfg.Recorder ??= new RecorderConfig();
+
+            if (newlyDetected.Count > 0)
+            {
+                try
+                {
+                    Directory.CreateDirectory(AppPaths.DataDir);
+                    File.WriteAllText(AppPaths.ConfigFile, JsonSerializer.Serialize(cfg, JsonOpts));
+                }
+                catch { }
+            }
             return cfg;
         }
     }

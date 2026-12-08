@@ -22,6 +22,7 @@ public sealed class LocalServer : IDisposable
     public GameCatalog Catalog { get; }
     public ClipScanner Scanner { get; }
     public ClipRecorder Recorder { get; }
+    public VoiceTriggerService Voice { get; }
     public WindhawkThemeWatcher ThemeWatcher { get; }
 
     public Action<string, string, string?, string, string>? OnShowNativeToast { get; set; }
@@ -70,8 +71,38 @@ public sealed class LocalServer : IDisposable
             onStateChanged: st =>
             {
                 Broadcast(new { type = "recorder_state", state = st });
+                try { Voice?.SyncState(ConfigStore.Load().Recorder, Recorder.IsReplayActive); } catch { }
                 try { OnRecorderStateChanged?.Invoke(st); } catch { }
             }
+        );
+        Voice = new VoiceTriggerService(
+            onTriggered: (phrase, heard, isTest) =>
+            {
+                if (isTest)
+                {
+                    try { Win32Helpers.PlayClipSavedChime(); } catch { }
+                    Broadcast(new { type = "voice_triggered", phrase, heard, test_mode = true, saved = false });
+                    return;
+                }
+                if (Recorder.IsReplayActive)
+                {
+                    try
+                    {
+                        var (outPath, fileName) = Recorder.SaveReplayClip();
+                        Broadcast(new { type = "voice_triggered", phrase, heard, test_mode = false, saved = true, filename = fileName, path = outPath });
+                    }
+                    catch (Exception ex)
+                    {
+                        Broadcast(new { type = "voice_triggered", phrase, heard, test_mode = false, saved = false, error = ex.Message });
+                    }
+                }
+                else
+                {
+                    Broadcast(new { type = "voice_triggered", phrase, heard, test_mode = false, saved = false });
+                }
+            },
+            onStatusChanged: vst => Broadcast(new { type = "voice_state", state = vst }),
+            onHeard: (text, isFinal) => Broadcast(new { type = "voice_heard", text, is_final = isFinal })
         );
         ThemeWatcher = new WindhawkThemeWatcher(color =>
         {
@@ -256,7 +287,8 @@ public sealed class LocalServer : IDisposable
                     catbox_userhash = cfg.CatboxUserHash,
                     game_profiles = cfg.GameProfiles,
                     recorder_config = cfg.Recorder,
-                    recorder_state = Recorder.Status()
+                    recorder_state = Recorder.Status(),
+                    voice_state = Voice.Status(cfg.Recorder)
                 });
                 return;
             }
@@ -321,6 +353,7 @@ public sealed class LocalServer : IDisposable
                     if (cfg.Recorder.InGameIndicator != oldInd) OnRecorderStateChanged?.Invoke(Recorder.Status());
                 }
                 ConfigStore.Save(cfg);
+                Voice.SyncState(cfg.Recorder, Recorder.IsReplayActive);
                 if (cfg.StorageQuotaGb > 0 && string.Equals(cfg.StorageQuotaMode, "auto", StringComparison.OrdinalIgnoreCase))
                     _ = Task.Run(() => { if (Scanner.EnforceStorageQuota(cfg.StorageQuotaGb, cfg.RecordingsDir) > 0) Scanner.ScheduleRescan(); });
                 string acc = GetActiveAccent(cfg);
@@ -440,11 +473,86 @@ public sealed class LocalServer : IDisposable
                 string target = doc.RootElement.GetProperty("path").GetString() ?? "";
                 var cfg = ConfigStore.Load();
                 cfg.WatchFolders = cfg.WatchFolders.Where(f => !string.Equals(f, target, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (!string.IsNullOrWhiteSpace(target) && !cfg.DismissedWatchFolders.Any(d => string.Equals(d, target, StringComparison.OrdinalIgnoreCase)))
+                    cfg.DismissedWatchFolders.Add(target);
                 ConfigStore.Save(cfg);
                 Scanner.StartWatching();
                 Scanner.Scan();
                 Broadcast(new { type = "library_updated" });
                 await SendJson(res, new { ok = true, watch_folders = cfg.WatchFolders });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/folders/auto-detect")
+            {
+                var cfg = ConfigStore.Load();
+                var added = ConfigStore.MergeExternalFolders(cfg, ignoreDismissed: true);
+                foreach (var a in added)
+                    cfg.DismissedWatchFolders.RemoveAll(d => string.Equals(d, a, StringComparison.OrdinalIgnoreCase));
+                ConfigStore.Save(cfg);
+                if (added.Count > 0)
+                {
+                    Scanner.StartWatching();
+                    Scanner.Scan();
+                    Broadcast(new { type = "library_updated" });
+                }
+                await SendJson(res, new { ok = true, added, detected = ConfigStore.DetectExternalClipFolders(), watch_folders = cfg.WatchFolders });
+                return;
+            }
+
+            if (method == "GET" && path == "/api/voice/status")
+            {
+                await SendJson(res, Voice.Status());
+                return;
+            }
+
+            if (method == "POST" && path == "/api/voice/download-model")
+            {
+                string? lang = null;
+                try
+                {
+                    using var doc = await ReadJson(req);
+                    if (doc.RootElement.TryGetProperty("language", out var lEl) && lEl.ValueKind == JsonValueKind.String)
+                        lang = lEl.GetString();
+                }
+                catch { }
+                var cfg = ConfigStore.Load();
+                lang ??= cfg.Recorder.VoiceLanguage;
+                bool ok = await Voice.EnsureModelAsync(lang, (pct, stage) =>
+                {
+                    Broadcast(new { type = "voice_model_progress", language = lang, percent = Math.Round(pct, 1), stage });
+                });
+                Voice.SyncState(cfg.Recorder, Recorder.IsReplayActive);
+                await SendJson(res, new { ok, state = Voice.Status(cfg.Recorder) });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/voice/test")
+            {
+                using var doc = await ReadJson(req);
+                bool enabled = doc.RootElement.TryGetProperty("enabled", out var eEl) && eEl.GetBoolean();
+                var cfg = ConfigStore.Load();
+                if (enabled && !VoiceTriggerService.IsModelInstalled(cfg.Recorder.VoiceLanguage))
+                {
+                    res.StatusCode = 400;
+                    await SendJson(res, new { detail = "Najpierw pobierz model głosowy (Polski / English).", needs_model = true });
+                    return;
+                }
+                Voice.SetTestMode(enabled, cfg.Recorder, Recorder.IsReplayActive);
+                await SendJson(res, new { ok = true, state = Voice.Status(cfg.Recorder) });
+                return;
+            }
+
+            if (method == "POST" && path == "/api/voice/check-phrase")
+            {
+                using var doc = await ReadJson(req);
+                var r = doc.RootElement;
+                string heard = r.TryGetProperty("heard", out var hEl) ? hEl.GetString() ?? "" : "";
+                var cfg = ConfigStore.Load();
+                string phrases = r.TryGetProperty("phrases", out var pEl) && pEl.ValueKind == JsonValueKind.String ? (pEl.GetString() ?? cfg.Recorder.VoicePhrases) : cfg.Recorder.VoicePhrases;
+                string sens = r.TryGetProperty("sensitivity", out var sEl) && sEl.ValueKind == JsonValueKind.String ? (sEl.GetString() ?? cfg.Recorder.VoiceSensitivity) : cfg.Recorder.VoiceSensitivity;
+                string? matched = VoiceTriggerService.MatchAnyPhrase(heard, phrases, sens);
+                await SendJson(res, new { ok = true, matched_phrase = matched, triggered = matched != null });
                 return;
             }
 
@@ -1102,6 +1210,15 @@ public sealed class LocalServer : IDisposable
         if (el.TryGetProperty("drm_excluded_keywords", out var pDek) && pDek.GetString() is string dek) rec.DrmExcludedKeywords = dek;
         if (el.TryGetProperty("hdr_tonemap", out var pHdr)) rec.HdrTonemap = pHdr.GetBoolean();
         if (el.TryGetProperty("in_game_indicator", out var pInd)) rec.InGameIndicator = pInd.GetBoolean();
+        if (el.TryGetProperty("voice_clip_enabled", out var pVe)) rec.VoiceClipEnabled = pVe.GetBoolean();
+        if (el.TryGetProperty("voice_language", out var pVl) && pVl.GetString() is string vl)
+            rec.VoiceLanguage = vl.Equals("en", StringComparison.OrdinalIgnoreCase) ? "en" : "pl";
+        if (el.TryGetProperty("voice_phrases", out var pVp) && pVp.ValueKind == JsonValueKind.String)
+            rec.VoicePhrases = (pVp.GetString() ?? "").Trim();
+        if (el.TryGetProperty("voice_cooldown_seconds", out var pVc2) && pVc2.ValueKind == JsonValueKind.Number)
+            rec.VoiceCooldownSeconds = Math.Clamp(pVc2.GetInt32(), 2, 60);
+        if (el.TryGetProperty("voice_sensitivity", out var pVs) && pVs.GetString() is string vs)
+            rec.VoiceSensitivity = vs is "strict" or "normal" or "relaxed" ? vs : "normal";
     }
 
     private async Task HandleWebSocket(HttpListenerContext ctx)
@@ -1224,6 +1341,7 @@ public sealed class LocalServer : IDisposable
         _cts.Cancel();
         try { _listener.Stop(); _listener.Close(); } catch { }
         ThemeWatcher.Dispose();
+        Voice.Dispose();
         Recorder.Dispose();
         Scanner.Dispose();
     }

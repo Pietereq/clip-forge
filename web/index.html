@@ -135,6 +135,7 @@
           <div class="segmented-sm" id="sourceFilterPills">
             <button class="seg-sm active" data-source="ALL" type="button">Wszystkie</button>
             <button class="seg-sm" data-source="SteelSeries" type="button">SteelSeries</button>
+            <button class="seg-sm" data-source="Medal" type="button">Medal</button>
             <button class="seg-sm" data-source="Clip Forge" type="button">Clip Forge</button>
             <button class="seg-sm" data-source="ShadowPlay" type="button">ShadowPlay</button>
             <button class="seg-sm" data-source="OBS" type="button">OBS</button>
@@ -328,6 +329,22 @@
               <span class="switch-ui"></span>
               <span>Filtr mikrofonu na żywo (odszumianie + filtr 85 Hz w trakcie nagrywania)</span>
             </label>
+
+            <div class="voice-deck-card">
+              <div class="label-between">
+                <label class="switch-row">
+                  <input type="checkbox" id="recVoiceClipEnabled" />
+                  <span class="switch-ui"></span>
+                  <strong>Klipowanie głosem (offline)</strong>
+                </label>
+                <span class="voice-status-badge" id="recVoiceStatusBadge">Wyłączone</span>
+              </div>
+              <div class="voice-deck-row">
+                <input type="text" id="recVoicePhrases" class="input-ctrl" placeholder="klipuj, zapisz klip, zapisz to, clip that" title="Frazy wyzwalające zapis klipu (oddzielone przecinkiem)" />
+                <button class="btn-secondary btn-xs" id="btnRecVoiceTest" type="button" title="Przetestuj rozpoznawanie głosu na żywo">Testuj głos</button>
+              </div>
+              <div class="tiny-label voice-heard-line hidden" id="recVoiceHeardLine">Nasłuchuję — powiedz swoją frazę...</div>
+            </div>
 
             <!-- Live Action Footer -->
             <div class="rec-controls-bar" id="recIdleControls">
@@ -1194,8 +1211,83 @@
 
         <div class="settings-section">
           <div class="label-between" style="margin-bottom:8px;">
+            <span class="section-cap" style="margin:0;">Głosowe klipowanie (Offline Voice Trigger)</span>
+            <span class="voice-status-badge" id="cfgVoiceStatusBadge">Wyłączone</span>
+          </div>
+          <div class="settings-toggles">
+            <label class="switch-row">
+              <input type="checkbox" id="cfgVoiceClipEnabled" />
+              <span class="switch-ui"></span>
+              <span>Klipuj automatycznie po wypowiedzeniu frazy (działa 100% offline w tle podczas bufora Replay)</span>
+            </label>
+
+            <div class="field-grp">
+              <label for="cfgVoicePhrases">Frazy wyzwalające zapis klipu (oddzielone przecinkiem)</label>
+              <input type="text" id="cfgVoicePhrases" class="input-ctrl" placeholder="klipuj, zapisz klip, zapisz to, nagraj to, clip that" />
+            </div>
+
+            <div class="deck-row-3">
+              <div class="field-grp">
+                <label for="cfgVoiceLang">Język rozpoznawania</label>
+                <select id="cfgVoiceLang" class="select-ctrl">
+                  <option value="pl" selected>Polski (50 MB offline)</option>
+                  <option value="en">English (39 MB offline)</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label for="cfgVoiceSensitivity">Czułość dopasowania</label>
+                <select id="cfgVoiceSensitivity" class="select-ctrl">
+                  <option value="strict">Ścisła (dokładna fraza)</option>
+                  <option value="normal" selected>Normalna (Zalecana)</option>
+                  <option value="relaxed">Luźna (łatwiejsza)</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label for="cfgVoiceCooldown">Przerwa (Cooldown)</label>
+                <select id="cfgVoiceCooldown" class="select-ctrl">
+                  <option value="4">4 s</option>
+                  <option value="8" selected>8 s (Zalecane)</option>
+                  <option value="15">15 s</option>
+                  <option value="30">30 s</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="voice-box">
+              <div class="cache-box-head">
+                <div>
+                  <strong id="cfgVoiceModelTitle">Model głosowy offline (Vosk)</strong>
+                  <div class="tiny-label" id="cfgVoiceModelStatus">Sprawdzanie modelu...</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn-primary btn-xs" id="btnVoiceDownloadModel" type="button">Pobierz model</button>
+                  <button class="btn-secondary btn-xs" id="btnVoiceTestMic" type="button">Testuj mikrofon</button>
+                </div>
+              </div>
+              <div class="progress-panel hidden" id="voiceDownloadProgressBox" style="margin-top:8px;">
+                <div class="label-between">
+                  <span id="voiceDownloadStage">Pobieranie modelu...</span>
+                  <strong class="mono-val" id="voiceDownloadPct">0%</strong>
+                </div>
+                <div class="progress-rail"><div class="progress-fill" id="voiceDownloadBar"></div></div>
+              </div>
+              <div class="voice-live-heard hidden" id="voiceLiveHeardBox">
+                <span class="voice-pulse-dot"></span>
+                <span id="voiceLiveHeardText">Nasłuchuję mikrofonu — powiedz swoją frazę...</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="label-between" style="margin-bottom:8px;">
             <span class="section-cap" style="margin:0;">Obserwowane foldery z nagraniami</span>
-            <button class="btn-primary btn-xs" id="btnPickFolder" type="button">+ Dodaj folder</button>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-secondary btn-xs" id="btnAutoDetectFolders" type="button" title="Automatycznie wykryj foldery z klipami Medal.tv i SteelSeries Moments">Wykryj Medal / SteelSeries</button>
+              <button class="btn-primary btn-xs" id="btnPickFolder" type="button">+ Dodaj folder</button>
+            </div>
           </div>
           <div class="folder-list" id="watchedFoldersList"></div>
           <div class="path-note">

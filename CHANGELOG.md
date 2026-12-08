@@ -1,5 +1,18 @@
 # Changelog — Clip Forge
 
+## v2.5.0 (2026-12-08) — Głosowe klipowanie (100% offline PL/EN) & Automatyczny import klipów Medal.tv
+
+### Głosowe klipowanie (Hands-Free Offline Voice Trigger)
+- **Zapisywanie klipu głosem na dowolną frazę**: Wypowiedz hasło (domyślnie `klipuj`, `zapisz klip`, `zapisz to`, `nagraj to`, `clip that` lub własne frazy wpisane po przecinku), a Clip Forge natychmiast zapisze klip z aktywnego bufora Replay — bez odrywania rąk od myszy i klawiatury!
+- **100% offline silnik `Vosk` (Polski 50 MB / English 39 MB)**: Nie wymaga instalowania pakietów mowy Windows, kont ani chmury — lekki model pobiera się jednorazowo na żądanie dopiero po włączeniu funkcji.
+- **Inteligentny Energy Gate (0% CPU w ciszy) & brak blokady mikrofonu**: Natywne współdzielone przechwytywanie `winmm` działa równolegle z Discordem, grą i nagrywaniem mikrofonu Clip Forge. Nasłuchuje tylko przy aktywnym buforze Replay (lub w trybie testu), z konfigurowalną **czułością dopasowania** (`Ścisła` / `Normalna` / `Luźna`), **Cooldownem** (`4–30 s`) i żywym **Testem mikrofonu** pokazującym na bieżąco co program usłyszał.
+
+### Pełna obsługa i automatyczne wykrywanie klipów Medal.tv
+- **Automatyczne wykrywanie folderów Medal.tv (tak jak SteelSeries Moments)**: Clip Forge automatycznie odczytuje ścieżkę klipów z konfiguracji Medal (`%APPDATA%\Medal\store\settings.json`) oraz skanuje standardowe lokalizacje (`C:\Medal\Clips`, `D:\Medal\Clips`, `Videos\Medal`) i dopisuje je do obserwowanych folderów (z poszanowaniem ręcznie usuniętych ścieżek + przycisk **„Wykryj Medal / SteelSeries”** w Ustawieniach).
+- **Rozpoznawanie źródła `Medal`, gier i okładek Steam**: Nowy filtr **`Medal`** na pasku galerii obok `SteelSeries`, inteligentne parsowanie nazw plików `MedalTV<NazwaGry><Data>.mp4` i podfolderów z automatycznym dopasowaniem do okładek gier Steam oraz czytelnymi tytułami.
+
+---
+
 ## v2.4.0 (2026-12-08) — Creator & Pro Capture Update (Link Sharing, 9:16 Blur, Cenzura, Soundboard, Profile per-gra & Sesje)
 
 ### 1-Klik udostępnianie bez konta i Discord Webhook

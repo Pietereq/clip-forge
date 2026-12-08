@@ -20,7 +20,7 @@ public sealed class UpdateCheckResult
 
 public static class UpdateService
 {
-    public const string CurrentVersion = "2.4.0";
+    public const string CurrentVersion = "2.5.0";
     public const string GitHubRepo = "Pietereq/clip-forge";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };

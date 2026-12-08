@@ -42,6 +42,7 @@
     activeHotkeyTarget: "primary",
     recordingHotkey: false,
     recState: { mode: "idle", elapsed_sec: 0, tracks: [] },
+    voiceState: { enabled: false, listening: false, test_mode: false, language: "pl", model_installed: false, downloading: false },
 
     // Storage cleanup modal state
     storageStatus: null,
@@ -295,6 +296,35 @@
           openClipById(msg.clip_id);
         } else if (msg.type === "recorder_state" && msg.state) {
           updateRecorderUI(msg.state);
+        } else if (msg.type === "voice_state" && msg.state) {
+          updateVoiceUI(msg.state);
+        } else if (msg.type === "voice_model_progress") {
+          $("voiceDownloadProgressBox")?.classList.remove("hidden");
+          if ($("voiceDownloadStage")) $("voiceDownloadStage").textContent = msg.stage || "Pobieranie modelu...";
+          if ($("voiceDownloadPct")) $("voiceDownloadPct").textContent = `${Math.round(msg.percent || 0)}%`;
+          if ($("voiceDownloadBar")) $("voiceDownloadBar").style.width = `${Math.min(100, Math.max(0, msg.percent || 0))}%`;
+        } else if (msg.type === "voice_heard") {
+          const txt = msg.text || "";
+          if ($("voiceLiveHeardText")) $("voiceLiveHeardText").textContent = txt ? `Usłyszano: „${txt}”` : "Nasłuchuję mikrofonu — powiedz swoją frazę...";
+          if ($("recVoiceHeardLine")) {
+            $("recVoiceHeardLine").classList.remove("hidden");
+            $("recVoiceHeardLine").textContent = txt ? `Usłyszano: „${txt}”` : "Nasłuchuję — powiedz swoją frazę...";
+          }
+        } else if (msg.type === "voice_triggered") {
+          const box = $("voiceLiveHeardBox");
+          if (box) {
+            box.classList.add("triggered");
+            setTimeout(() => box.classList.remove("triggered"), 1400);
+          }
+          if ($("voiceLiveHeardText")) $("voiceLiveHeardText").textContent = `WYKRYTO FRAZĘ „${msg.phrase}” (${msg.heard})!`;
+          if ($("recVoiceHeardLine")) $("recVoiceHeardLine").textContent = `WYKRYTO FRAZĘ „${msg.phrase}”!`;
+          if (msg.test_mode) {
+            toast(`Test głosu OK! Wykryto frazę: „${msg.phrase}”`, "success");
+          } else if (msg.saved) {
+            toast(`Klip zapisany głosem („${msg.phrase}”): ${msg.filename || ""}`, "success");
+          } else if (msg.error) {
+            toast(`Głosowe klipowanie błąd: ${msg.error}`, "error");
+          }
         } else if (msg.type === "storage_quota_status" && msg.status) {
           applyStorageQuotaUI(msg.status);
         } else if (msg.type === "update_available" && msg.update) {
@@ -370,6 +400,14 @@
       if ($("recMicLiveDenoise")) $("recMicLiveDenoise").checked = Boolean(rc.mic_live_denoise);
       if ($("cfgHdrTonemap")) $("cfgHdrTonemap").checked = Boolean(rc.hdr_tonemap);
       if ($("cfgInGameIndicator")) $("cfgInGameIndicator").checked = Boolean(rc.in_game_indicator);
+      if ($("cfgVoiceClipEnabled")) $("cfgVoiceClipEnabled").checked = Boolean(rc.voice_clip_enabled);
+      if ($("recVoiceClipEnabled")) $("recVoiceClipEnabled").checked = Boolean(rc.voice_clip_enabled);
+      if ($("cfgVoiceLang")) $("cfgVoiceLang").value = rc.voice_language || "pl";
+      if ($("cfgVoicePhrases")) $("cfgVoicePhrases").value = rc.voice_phrases || "klipuj, zapisz klip, zapisz to, nagraj to, clip that";
+      if ($("recVoicePhrases")) $("recVoicePhrases").value = rc.voice_phrases || "klipuj, zapisz klip, zapisz to, nagraj to, clip that";
+      if ($("cfgVoiceSensitivity")) $("cfgVoiceSensitivity").value = rc.voice_sensitivity || "normal";
+      if ($("cfgVoiceCooldown")) $("cfgVoiceCooldown").value = String(rc.voice_cooldown_seconds || 8);
+      if (s.voice_state) updateVoiceUI(s.voice_state);
       if ($("cfgStorageQuota")) $("cfgStorageQuota").value = String(s.storage_quota_gb || 0);
       if ($("cfgStorageQuotaMode")) $("cfgStorageQuotaMode").value = s.storage_quota_mode || "ask";
       if ($("cfgSecondarySec")) $("cfgSecondarySec").value = String(rc.secondary_buffer_seconds || 30);
@@ -821,6 +859,8 @@
       $("recAutoApps").checked = cfg.auto_capture_all_apps !== false;
       $("recCaptureMic").checked = cfg.capture_mic !== false;
       if ($("recMicLiveDenoise")) $("recMicLiveDenoise").checked = Boolean(cfg.mic_live_denoise);
+      if ($("recVoiceClipEnabled")) $("recVoiceClipEnabled").checked = Boolean(cfg.voice_clip_enabled);
+      if ($("recVoicePhrases")) $("recVoicePhrases").value = cfg.voice_phrases || "klipuj, zapisz klip, zapisz to, nagraj to, clip that";
 
       // Mics
       const micSel = $("recMicSelect");
@@ -1024,6 +1064,8 @@
       capture_system_audio: false,
       capture_mic: $("recCaptureMic").checked,
       mic_live_denoise: Boolean($("recMicLiveDenoise")?.checked),
+      voice_clip_enabled: Boolean($("recVoiceClipEnabled")?.checked),
+      voice_phrases: ($("recVoicePhrases")?.value || "").trim(),
       mic_device_id: $("recMicSelect").value || "default",
       audio_apps: manualApps.map((a) => a.process),
       selected_audio_apps: manualApps,
@@ -2296,6 +2338,110 @@
     }
   }
 
+  function updateVoiceUI(vst) {
+    if (!vst) return;
+    state.voiceState = vst;
+    const isPl = (vst.language || "pl") === "pl";
+    const langLabel = isPl ? "Polski (50 MB)" : "English (39 MB)";
+
+    let badgeTxt = "Wyłączone";
+    let badgeCls = "";
+    if (vst.downloading) {
+      badgeTxt = `Pobieranie ${Math.round(vst.download_percent || 0)}%`;
+      badgeCls = "warn";
+    } else if (vst.test_mode && vst.listening) {
+      badgeTxt = "Test mikrofonu LIVE";
+      badgeCls = "active";
+    } else if (vst.listening) {
+      badgeTxt = "Nasłuchuje LIVE";
+      badgeCls = "active";
+    } else if (vst.enabled && !vst.model_installed) {
+      badgeTxt = "Wymaga modelu";
+      badgeCls = "warn";
+    } else if (vst.enabled) {
+      badgeTxt = "Gotowe (z Replay)";
+      badgeCls = "active";
+    }
+
+    for (const id of ["recVoiceStatusBadge", "cfgVoiceStatusBadge"]) {
+      const b = $(id);
+      if (!b) continue;
+      b.textContent = badgeTxt;
+      b.className = `voice-status-badge ${badgeCls}`;
+    }
+
+    if ($("cfgVoiceModelTitle")) $("cfgVoiceModelTitle").textContent = `Model głosowy offline: ${langLabel}`;
+    if ($("cfgVoiceModelStatus")) {
+      if (vst.error) $("cfgVoiceModelStatus").textContent = vst.error;
+      else if (vst.downloading) $("cfgVoiceModelStatus").textContent = vst.download_stage || "Pobieranie...";
+      else if (vst.model_installed) $("cfgVoiceModelStatus").textContent = "Zainstalowany lokalnie (100% offline, 0% CPU w ciszy)";
+      else $("cfgVoiceModelStatus").textContent = "Nie pobrano jeszcze — jednorazowe pobranie, działa 100% offline";
+    }
+    if ($("btnVoiceDownloadModel")) {
+      $("btnVoiceDownloadModel").classList.toggle("hidden", Boolean(vst.model_installed && !vst.downloading));
+      $("btnVoiceDownloadModel").disabled = Boolean(vst.downloading);
+      $("btnVoiceDownloadModel").textContent = vst.downloading ? "Pobieranie..." : `Pobierz model (${isPl ? "50 MB" : "39 MB"})`;
+    }
+    $("voiceDownloadProgressBox")?.classList.toggle("hidden", !vst.downloading);
+
+    const testing = Boolean(vst.test_mode);
+    if ($("btnVoiceTestMic")) $("btnVoiceTestMic").textContent = testing ? "Zatrzymaj test" : "Testuj mikrofon";
+    if ($("btnRecVoiceTest")) $("btnRecVoiceTest").textContent = testing ? "Stop test" : "Testuj głos";
+    $("voiceLiveHeardBox")?.classList.toggle("hidden", !testing);
+    $("recVoiceHeardLine")?.classList.toggle("hidden", !testing);
+  }
+
+  async function ensureVoiceModelThen(lang, onReady) {
+    const targetLang = lang || $("cfgVoiceLang")?.value || state.voiceState?.language || "pl";
+    const installedMap = state.voiceState?.models_installed || {};
+    const already = targetLang === "en" ? Boolean(installedMap.en) : Boolean(installedMap.pl);
+    if (already) {
+      if (onReady) await onReady();
+      return true;
+    }
+    toast(`Pobieranie modelu głosowego offline (${targetLang === "en" ? "English 39 MB" : "Polski 50 MB"})...`);
+    $("voiceDownloadProgressBox")?.classList.remove("hidden");
+    try {
+      const r = await api("/api/voice/download-model", { method: "POST", body: JSON.stringify({ language: targetLang }) });
+      if (r.state) updateVoiceUI(r.state);
+      toast("Model głosowy gotowy offline!", "success");
+      if (onReady) await onReady();
+      return true;
+    } catch (e) {
+      toast(`Błąd pobierania modelu: ${e.message}`, "error");
+      return false;
+    }
+  }
+
+  async function toggleVoiceClipEnabled(checked) {
+    if ($("cfgVoiceClipEnabled")) $("cfgVoiceClipEnabled").checked = checked;
+    if ($("recVoiceClipEnabled")) $("recVoiceClipEnabled").checked = checked;
+    await updateConfig({ recorder: { voice_clip_enabled: checked } });
+    if (checked) {
+      const lang = $("cfgVoiceLang")?.value || state.voiceState?.language || "pl";
+      await ensureVoiceModelThen(lang, async () => {
+        const st = await api("/api/voice/status");
+        updateVoiceUI(st);
+      });
+    }
+  }
+
+  async function toggleVoiceTestMode() {
+    const next = !state.voiceState?.test_mode;
+    if (next) {
+      const lang = $("cfgVoiceLang")?.value || state.voiceState?.language || "pl";
+      const ok = await ensureVoiceModelThen(lang);
+      if (!ok) return;
+    }
+    try {
+      const r = await api("/api/voice/test", { method: "POST", body: JSON.stringify({ enabled: next }) });
+      if (r.state) updateVoiceUI(r.state);
+      if (next) toast("Test głosu aktywny — powiedz swoją frazę (np. „klipuj”) do mikrofonu!", "info");
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }
+
   function renderGameProfiles() {
     const list = $("gameProfilesList");
     if (!list) return;
@@ -3187,6 +3333,30 @@
   });
   $("cfgHdrTonemap")?.addEventListener("change", (e) => updateConfig({ recorder: { hdr_tonemap: e.target.checked } }));
   $("cfgInGameIndicator")?.addEventListener("change", (e) => updateConfig({ recorder: { in_game_indicator: e.target.checked } }));
+  $("cfgVoiceClipEnabled")?.addEventListener("change", (e) => toggleVoiceClipEnabled(e.target.checked));
+  $("recVoiceClipEnabled")?.addEventListener("change", (e) => toggleVoiceClipEnabled(e.target.checked));
+  $("cfgVoicePhrases")?.addEventListener("change", (e) => {
+    const val = e.target.value.trim();
+    if ($("recVoicePhrases")) $("recVoicePhrases").value = val;
+    updateConfig({ recorder: { voice_phrases: val } });
+    toast("Zapisano frazy głosowe", "success");
+  });
+  $("recVoicePhrases")?.addEventListener("change", (e) => {
+    const val = e.target.value.trim();
+    if ($("cfgVoicePhrases")) $("cfgVoicePhrases").value = val;
+    updateConfig({ recorder: { voice_phrases: val } });
+    toast("Zapisano frazy głosowe", "success");
+  });
+  $("cfgVoiceLang")?.addEventListener("change", async (e) => {
+    const lang = e.target.value;
+    await updateConfig({ recorder: { voice_language: lang } });
+    if ($("cfgVoiceClipEnabled")?.checked) await ensureVoiceModelThen(lang);
+  });
+  $("cfgVoiceSensitivity")?.addEventListener("change", (e) => updateConfig({ recorder: { voice_sensitivity: e.target.value } }));
+  $("cfgVoiceCooldown")?.addEventListener("change", (e) => updateConfig({ recorder: { voice_cooldown_seconds: parseInt(e.target.value, 10) || 8 } }));
+  $("btnVoiceDownloadModel")?.addEventListener("click", () => ensureVoiceModelThen($("cfgVoiceLang")?.value || "pl"));
+  $("btnVoiceTestMic")?.addEventListener("click", toggleVoiceTestMode);
+  $("btnRecVoiceTest")?.addEventListener("click", toggleVoiceTestMode);
   $("cfgStorageQuota")?.addEventListener("change", async (e) => {
     await updateConfig({ storage_quota_gb: parseInt(e.target.value, 10) || 0 });
     await checkStorageQuota();
@@ -3475,6 +3645,23 @@
   $("btnPickFolder").addEventListener("click", async () => {
     const r = await api("/api/folders/pick", { method: "POST" });
     if (r.ok) { await loadStatus(); await loadLibrary(true); toast(`Dodano folder: ${r.path}`, "success"); }
+  });
+  $("btnAutoDetectFolders")?.addEventListener("click", async () => {
+    const btn = $("btnAutoDetectFolders");
+    btn.disabled = true;
+    try {
+      const r = await api("/api/folders/auto-detect", { method: "POST" });
+      await loadStatus();
+      await loadLibrary(true);
+      if ((r.added || []).length > 0) {
+        toast(`Wykryto i dodano: ${r.added.join(", ")}`, "success");
+      } else if ((r.detected || []).length > 0) {
+        toast("Wszystkie wykryte foldery Medal / SteelSeries są już obserwowane.", "info");
+      } else {
+        toast("Nie znaleziono domyślnych folderów Medal.tv / SteelSeries na dyskach — możesz dodać własny folder ręcznie.", "info");
+      }
+    } catch (e) { toast(e.message, "error"); }
+    finally { btn.disabled = false; }
   });
 
   document.querySelectorAll("[data-close-modal]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.closeModal)));

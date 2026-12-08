@@ -53,7 +53,8 @@ public sealed class ClipScanner : IDisposable
     private static readonly HashSet<string> GenericFolders = new(StringComparer.OrdinalIgnoreCase)
     {
         "videos", "captures", "clips", "recordings", "obs", "shadowplay",
-        "desktop", "steelseries moments", "gamerecordings", "movies", "exports", "downloads"
+        "desktop", "steelseries moments", "medal", "medal.tv", "medaltv", "medalclips",
+        "gamerecordings", "movies", "exports", "downloads"
     };
 
     private readonly GameCatalog _catalog;
@@ -322,7 +323,7 @@ public sealed class ClipScanner : IDisposable
             foreach (var sub in Directory.EnumerateDirectories(dir))
             {
                 string dn = Path.GetFileName(sub).ToLowerInvariant();
-                if (dn.StartsWith('.') || dn is "$recycle.bin" or "system volume information" or "cache" or "thumbs" or "replay_buffer")
+                if (dn.StartsWith('.') || dn is "$recycle.bin" or "system volume information" or "cache" or "thumbs" or "thumbnails" or "replay_buffer" or "editor" or "temp" or "overlays")
                     continue;
                 CollectVideos(sub, exportDirFull, seen, found);
             }
@@ -347,12 +348,22 @@ public sealed class ClipScanner : IDisposable
         }
 
         string fileCand = "";
-        var mp = Regex.Match(stem, @"^(.+?)[\s_\-]+(?:Replay[\s_\-]+)?(?:\d{4}[.\-]\d{2}[.\-]\d{2}[\s_\-]+\d{2}[.\-]\d{2}[.\-]\d{2}|\d{8}[_\-]\d{6})");
-        if (mp.Success)
+        // Medal.tv clip naming: MedalTVCounterStrike220260412193022.mp4 or MedalTVValorant20250314182210-tr-edit.mp4
+        var mMedal = Regex.Match(stem, @"^MedalTV([A-Za-z0-9 _\-]+?)(?:20\d{12})(?:[-_].*)?$", RegexOptions.IgnoreCase);
+        if (mMedal.Success)
         {
-            string c = mp.Groups[1].Value.Trim(' ', '_', '-', '.');
-            if (!string.IsNullOrEmpty(c) && c.ToLowerInvariant() is not ("replay" or "clip" or "clipforge" or "recording" or "video" or "desktop" or "screen"))
-                fileCand = c;
+            string mc = mMedal.Groups[1].Value.Trim(' ', '_', '-', '.');
+            if (!string.IsNullOrEmpty(mc)) fileCand = SplitCamel(mc);
+        }
+        else
+        {
+            var mp = Regex.Match(stem, @"^(.+?)[\s_\-]+(?:Replay[\s_\-]+)?(?:\d{4}[.\-]\d{2}[.\-]\d{2}[\s_\-]+\d{2}[.\-]\d{2}[.\-]\d{2}|\d{8}[_\-]\d{6})");
+            if (mp.Success)
+            {
+                string c = mp.Groups[1].Value.Trim(' ', '_', '-', '.');
+                if (!string.IsNullOrEmpty(c) && c.ToLowerInvariant() is not ("replay" or "clip" or "clipforge" or "recording" or "video" or "desktop" or "screen" or "medal" or "medaltv"))
+                    fileCand = c;
+            }
         }
 
         string folderCand = "";
@@ -394,6 +405,7 @@ public sealed class ClipScanner : IDisposable
         {
             "Clip Forge" => ("Nagrania Clip Forge", null),
             "SteelSeries" => ("SteelSeries Moments", null),
+            "Medal" => ("Medal.tv", null),
             "OBS" => ("OBS / Nagrania", null),
             _ => ("Inne nagrania", null)
         };
@@ -407,6 +419,8 @@ public sealed class ClipScanner : IDisposable
             return "Clip Forge";
         if (low.Contains("steelseries") || Regex.IsMatch(name, @"^appid_\d+__", RegexOptions.IgnoreCase))
             return "SteelSeries";
+        if (low.Contains(@"\medal\") || low.Contains(@"\medalclips\") || low.Contains("medaltv") || name.StartsWith("MedalTV", StringComparison.OrdinalIgnoreCase))
+            return "Medal";
         if (low.Contains("gamerecordings") || Regex.IsMatch(name, @"^(clip|bg)_\d+_", RegexOptions.IgnoreCase))
             return "Steam";
         if (Regex.IsMatch(name, @"\d{4}\.\d{2}\.\d{2}\s*-\s*\d{2}\.\d{2}\.\d{2}"))
@@ -423,6 +437,8 @@ public sealed class ClipScanner : IDisposable
         if (m.Success) return $"{gameName} — {m.Groups[1].Value} {m.Groups[2].Value}:{m.Groups[3].Value}";
         var m2 = Regex.Match(stem, @"^(.+?)__(\d{4}-\d{2}-\d{2})__(\d{2})-(\d{2})-(\d{2})");
         if (m2.Success) return $"{gameName} — {m2.Groups[2].Value} {m2.Groups[3].Value}:{m2.Groups[4].Value}";
+        var mMedal = Regex.Match(stem, @"^MedalTV.+?(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})", RegexOptions.IgnoreCase);
+        if (mMedal.Success) return $"{gameName} — {mMedal.Groups[1].Value}-{mMedal.Groups[2].Value}-{mMedal.Groups[3].Value} {mMedal.Groups[4].Value}:{mMedal.Groups[5].Value}";
         return stem;
     }
 
