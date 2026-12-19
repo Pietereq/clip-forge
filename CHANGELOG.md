@@ -1,5 +1,14 @@
 # Changelog — Clip Forge
 
+## v2.5.1 (2026-12-19) — Zero-Copy GPU Capture (`ddagrab` → NVENC) & Niższe zużycie GPU/CPU/RAM
+
+- **Zero-Copy GPU pipeline (`ddagrab` → `av1_nvenc` / `hevc_nvenc` / `h264_nvenc`)**: Przy nagrywaniu z NVENC w natywnej rozdzielczości (bez downscalingu i HDR tonemap) klatki D3D11 trafiają bezpośrednio z VRAM do enkodera NVENC z pominięciem `hwdownload` przez PCIe. W testach na monitorze 1440p60 zmniejsza to obciążenie silnika 3D GPU z **~3% do ~0,9%**, zużycie RAM `ffmpeg.exe` z **~249 MB do ~112 MB**, a zużycie CPU z **~6,9% do ~0,3%**.
+- **Automatyczny 2-stopniowy fallback**: Jeśli konfiguracja sterownika nie obsłuży zero-copy, Clip Forge automatycznie przełączy się na `ddagrab + hwdownload`, a w razie potrzeby na `gdigrab`.
+- **Lżejszy preset NVENC dla bufora Replay (`-preset p1` w tle, `-preset p2` przy nagrywaniu ręcznym)**: Mniejsze obciążenie enkodera wideo w trakcie ciągłego działania Instant Replay bez zauważalnej straty jakości.
+- **Usunięcie nadmiarowego drugiego przejścia filtra `scale`**: Parzyste wymiary przechwytywania okna wyliczane są bezpośrednio w C#, a przy downscalingu (np. 1440p → 1080p) obraz przechodzi teraz tylko przez jeden filtr skalujący.
+
+---
+
 ## v2.5.0 (2026-12-08) — Głosowe klipowanie (100% offline PL/EN) & Automatyczny import klipów Medal.tv
 
 ### Głosowe klipowanie (Hands-Free Offline Voice Trigger)

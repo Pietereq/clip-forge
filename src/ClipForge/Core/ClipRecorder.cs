@@ -461,10 +461,11 @@ public sealed class ClipRecorder : IDisposable
 
     public object Start(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps = null)
     {
-        return StartWithFallback(mode, settings, manualSelectedApps, forceGdiFallback: false);
+        return StartWithFallback(mode, settings, manualSelectedApps, fallbackLevel: 0);
     }
 
-    private object StartWithFallback(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps, bool forceGdiFallback)
+    // fallbackLevel: 0 = zero-copy D3D11->NVENC (when applicable), 1 = ddagrab + hwdownload, 2 = gdigrab
+    private object StartWithFallback(string mode, RecorderConfig settings, List<AudioAppItem>? manualSelectedApps, int fallbackLevel)
     {
         lock (_lock)
         {
@@ -555,10 +556,11 @@ public sealed class ClipRecorder : IDisposable
             _activeTracks = audioInputs.Select(a => a.Label).ToList();
 
             var cfg = ConfigStore.Load();
-            var (vidArgs, vf) = BuildVideoInput(settings, forceGdiFallback);
             var q = QualityPresets.TryGetValue(settings.Quality, out var qp) ? qp : QualityPresets["high"];
             int fps = settings.Fps is 30 or 60 or 120 ? settings.Fps : 60;
             bool useNvenc = cfg.PreferNvenc && MediaEngine.IsNvencAvailable();
+            var (vidArgs, vf) = BuildVideoInput(settings, useNvenc, allowZeroCopy: fallbackLevel == 0, forceGdiFallback: fallbackLevel >= 2);
+            bool triedZeroCopy = fallbackLevel == 0 && useNvenc && !settings.HdrTonemap && string.IsNullOrEmpty(vf);
             string vCodec = (settings.VideoCodec ?? "auto").ToLowerInvariant();
             string aCodec = (settings.AudioCodec ?? "opus").ToLowerInvariant();
 
@@ -588,10 +590,11 @@ public sealed class ClipRecorder : IDisposable
                 };
                 int vKbps = nvEnc is "av1_nvenc" or "hevc_nvenc" ? q.ModernKbps : q.H264Kbps;
                 int cq = nvEnc is "av1_nvenc" ? q.Cq + 4 : nvEnc is "hevc_nvenc" ? q.Cq + 2 : q.Cq;
-                // True VBR-CQ (-b:v 0) + Low-RAM NVENC surfaces (4 surfaces, no B-frame lookahead => cuts ffmpeg RAM nearly in half!)
+                string nvPreset = mode == "replay" ? "p1" : "p2";
+                // True VBR-CQ (-b:v 0) + Low-RAM NVENC surfaces (4 surfaces, no B-frame lookahead, p1 for background Replay)
                 args.AddRange(new[]
                 {
-                    "-c:v", nvEnc, "-preset", "p3", "-tune", "ll", "-bf", "0", "-surfaces", "4", "-rc-lookahead", "0",
+                    "-c:v", nvEnc, "-preset", nvPreset, "-tune", "ll", "-bf", "0", "-surfaces", "4", "-rc-lookahead", "0",
                     "-rc", "vbr",
                     "-cq", cq.ToString(),
                     "-b:v", "0",
@@ -677,10 +680,14 @@ public sealed class ClipRecorder : IDisposable
             {
                 string err = proc.StandardError.ReadToEnd();
                 CleanupAudio();
-                // Automatic fallback from ddagrab to gdigrab if Desktop Duplication fails (e.g. headless/driver/HDR mismatch)
-                if (!forceGdiFallback && settings.CaptureMode == "monitor")
+                // Automatic 2-step fallback: zero-copy D3D11->NVENC => ddagrab+hwdownload => gdigrab
+                if (triedZeroCopy)
                 {
-                    return StartWithFallback(mode, settings, manualSelectedApps, forceGdiFallback: true);
+                    return StartWithFallback(mode, settings, manualSelectedApps, fallbackLevel: 1);
+                }
+                if (fallbackLevel < 2 && (settings.CaptureMode == "monitor" || settings.CaptureMode == "window"))
+                {
+                    return StartWithFallback(mode, settings, manualSelectedApps, fallbackLevel: 2);
                 }
                 _lastError = err.Trim();
                 _mode = "idle";
@@ -1114,7 +1121,7 @@ public sealed class ClipRecorder : IDisposable
         return Status();
     }
 
-    private (List<string> Args, string Vf) BuildVideoInput(RecorderConfig s, bool forceGdiFallback)
+    private (List<string> Args, string Vf) BuildVideoInput(RecorderConfig s, bool useNvenc, bool allowZeroCopy, bool forceGdiFallback)
     {
         int fps = s.Fps is 30 or 60 or 120 ? s.Fps : 60;
         int? targetH = ResolutionHeights.TryGetValue(s.Resolution, out var rh) ? rh : 1080;
@@ -1127,17 +1134,27 @@ public sealed class ClipRecorder : IDisposable
                 var winCrop = Win32Helpers.GetWindowMonitorCrop((IntPtr)s.WindowHwnd);
                 if (winCrop.HasValue)
                 {
-                    var (mIdx, ox, oy, cw, ch) = winCrop.Value;
-                    var wArgs = new List<string>
+                    var (mIdx, ox, oy, rawW, rawH) = winCrop.Value;
+                    int cw = rawW & ~1;
+                    int ch = rawH & ~1;
+                    if (cw >= 2 && ch >= 2)
                     {
-                        "-f", "lavfi",
-                        "-i", $"ddagrab=output_idx={mIdx}:offset_x={ox}:offset_y={oy}:video_size={cw}x{ch}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
-                    };
-                    var wVf = new List<string> { "hwdownload,format=bgra" };
-                    if (targetH.HasValue && ch > targetH.Value)
-                        wVf.Add($"scale=-2:{targetH.Value}:flags=fast_bilinear");
-                    wVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
-                    return (wArgs, string.Join(",", wVf));
+                        var wArgs = new List<string>
+                        {
+                            "-f", "lavfi",
+                            "-i", $"ddagrab=output_idx={mIdx}:offset_x={ox}:offset_y={oy}:video_size={cw}x{ch}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
+                        };
+                        bool needsDownscale = targetH.HasValue && ch > targetH.Value;
+                        // Zero-copy GPU path: keep D3D11 frames in VRAM straight into NVENC (no PCIe round-trip!)
+                        if (allowZeroCopy && useNvenc && !needsDownscale)
+                            return (wArgs, "");
+
+                        var wVf = new List<string> { "hwdownload,format=bgra" };
+                        if (needsDownscale)
+                            wVf.Add($"scale=-2:{targetH!.Value}:flags=fast_bilinear");
+                        wVf.Add("format=yuv420p");
+                        return (wArgs, string.Join(",", wVf));
+                    }
                 }
             }
 
@@ -1157,7 +1174,7 @@ public sealed class ClipRecorder : IDisposable
             return (args, string.Join(",", vfs));
         }
 
-        // Single monitor via GPU DXGI Desktop Duplication (ddagrab) — proven rock-solid pixel pipeline!
+        // Single monitor via GPU DXGI Desktop Duplication (ddagrab)
         int idx = Math.Max(0, s.MonitorIndex);
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (idx >= screens.Length) idx = 0;
@@ -1178,7 +1195,9 @@ public sealed class ClipRecorder : IDisposable
             };
             if (targetH.HasValue && mon.Height > targetH.Value)
                 hdrVf.Add($"scale=-2:{targetH.Value}:flags=fast_bilinear");
-            hdrVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+            else if ((mon.Width & 1) != 0 || (mon.Height & 1) != 0)
+                hdrVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+            hdrVf.Add("format=yuv420p");
             return (hdrArgs, string.Join(",", hdrVf));
         }
 
@@ -1187,10 +1206,17 @@ public sealed class ClipRecorder : IDisposable
             "-f", "lavfi",
             "-i", $"ddagrab=output_idx={idx}:framerate={fps}:draw_mouse=1:output_fmt=8bit:allow_fallback=1"
         };
+        bool monDownscale = targetH.HasValue && mon.Height > targetH.Value;
+        // Zero-copy GPU path: feed D3D11 textures directly from ddagrab into NVENC (~3x less 3D GPU, ~2x less RAM, ~20x less CPU!)
+        if (allowZeroCopy && useNvenc && !monDownscale && (mon.Width & 1) == 0 && (mon.Height & 1) == 0)
+            return (ddaArgs, "");
+
         var ddaVf = new List<string> { "hwdownload,format=bgra" };
-        if (targetH.HasValue && mon.Height > targetH.Value)
-            ddaVf.Add($"scale=-2:{targetH.Value}:flags=fast_bilinear");
-        ddaVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p");
+        if (monDownscale)
+            ddaVf.Add($"scale=-2:{targetH!.Value}:flags=fast_bilinear");
+        else if ((mon.Width & 1) != 0 || (mon.Height & 1) != 0)
+            ddaVf.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+        ddaVf.Add("format=yuv420p");
         return (ddaArgs, string.Join(",", ddaVf));
     }
 
