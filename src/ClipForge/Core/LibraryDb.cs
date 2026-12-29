@@ -113,7 +113,7 @@ public sealed class LibraryDb
                 mig.CommandText = "ALTER TABLE clip_meta ADD COLUMN markers_json TEXT DEFAULT '[]'";
                 mig.ExecuteNonQuery();
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
     }
 
@@ -200,7 +200,7 @@ public sealed class LibraryDb
                 var markers = new List<double>();
                 if (!r.IsDBNull(6))
                 {
-                    try { markers = JsonSerializer.Deserialize<List<double>>(r.GetString(6)) ?? new(); } catch { }
+                    try { markers = JsonSerializer.Deserialize<List<double>>(r.GetString(6)) ?? new(); } catch (Exception ignored) { Log.Ignored(ignored); }
                 }
                 dict[r.GetString(0)] = new ClipUserMeta
                 {
@@ -262,6 +262,49 @@ public sealed class LibraryDb
             cmd.Parameters.AddWithValue("$u", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
             cmd.ExecuteNonQuery();
             return cur;
+        }
+    }
+
+    /// <summary>
+    /// Gives a new file the title, description, star, folder, game and markers of the clip it was made from.
+    /// The identifier comes from the file path, so without this an optimized or trimmed clip would lose them.
+    /// </summary>
+    public void CopyClipMeta(string fromId, string toId, IReadOnlyList<KeepSegmentItem>? keptSegments = null)
+    {
+        if (string.Equals(fromId, toId, StringComparison.OrdinalIgnoreCase)) return;
+        lock (_lock)
+        {
+            if (!GetAllClipMeta().TryGetValue(fromId, out var m)) return;
+            UpdateClipMeta(toId, m.custom_title, m.description, m.favorite, true, m.folder_id, m.game_override,
+                keptSegments == null ? m.markers : ShiftMarkers(m.markers, keptSegments));
+        }
+    }
+
+    /// <summary>Moves markers to their new time after cutting and drops those that fell into a removed part.</summary>
+    public static List<double> ShiftMarkers(IEnumerable<double> markers, IReadOnlyList<KeepSegmentItem> kept)
+    {
+        var result = new List<double>();
+        foreach (double m in markers)
+        {
+            double before = 0;
+            foreach (var s in kept)
+            {
+                if (m >= s.start && m <= s.end) { result.Add(Math.Round(before + m - s.start, 2)); break; }
+                before += s.end - s.start;
+            }
+        }
+        return result;
+    }
+
+    public bool IsExportedFile(string path)
+    {
+        lock (_lock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM export_history WHERE output_path = $p COLLATE NOCASE LIMIT 1";
+            cmd.Parameters.AddWithValue("$p", path);
+            return cmd.ExecuteScalar() != null;
         }
     }
 

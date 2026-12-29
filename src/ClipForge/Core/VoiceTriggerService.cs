@@ -19,8 +19,8 @@ public sealed class VoiceTriggerService : IDisposable
 
     static VoiceTriggerService()
     {
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.5");
-        try { Vosk.Vosk.SetLogLevel(-1); } catch { }
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd($"ClipForge/{UpdateService.CurrentVersion}");
+        try { Vosk.Vosk.SetLogLevel(-1); } catch (Exception ignored) { Log.Ignored(ignored); }
     }
 
     public sealed record ModelSpec(string Lang, string DirName, string Label, string Url, int SizeMb);
@@ -132,7 +132,7 @@ public sealed class VoiceTriggerService : IDisposable
 
             Directory.CreateDirectory(ModelsRootDir);
             string tmpZip = Path.Combine(ModelsRootDir, $"{spec.DirName}.zip.tmp");
-            if (File.Exists(tmpZip)) { try { File.Delete(tmpZip); } catch { } }
+            if (File.Exists(tmpZip)) { try { File.Delete(tmpZip); } catch (Exception ignored) { Log.Ignored(ignored); } }
 
             using (var resp = await Http.GetAsync(spec.Url, HttpCompletionOption.ResponseHeadersRead))
             {
@@ -165,9 +165,9 @@ public sealed class VoiceTriggerService : IDisposable
             onProgress?.Invoke(88, _downloadStage);
 
             string targetDir = Path.Combine(ModelsRootDir, spec.DirName);
-            if (Directory.Exists(targetDir)) { try { Directory.Delete(targetDir, true); } catch { } }
+            if (Directory.Exists(targetDir)) { try { Directory.Delete(targetDir, true); } catch (Exception ignored) { Log.Ignored(ignored); } }
             ZipFile.ExtractToDirectory(tmpZip, ModelsRootDir, overwriteFiles: true);
-            try { File.Delete(tmpZip); } catch { }
+            try { File.Delete(tmpZip); } catch (Exception ignored) { Log.Ignored(ignored); }
 
             _downloadPct = 100;
             _downloadStage = "Model głosowy gotowy!";
@@ -256,14 +256,14 @@ public sealed class VoiceTriggerService : IDisposable
         _captureThread = null;
         if (t != null && t.IsAlive && t != Thread.CurrentThread)
         {
-            try { t.Join(1500); } catch { }
+            try { t.Join(1500); } catch (Exception ignored) { Log.Ignored(ignored); }
         }
         _listening = false;
     }
 
     private void NotifyStatus(RecorderConfig? rec = null)
     {
-        try { _onStatusChanged(Status(rec)); } catch { }
+        try { _onStatusChanged(Status(rec)); } catch (Exception ignored) { Log.Ignored(ignored); }
     }
 
     // ==================== NATIVE WINMM SHARED MIC CAPTURE + VOSK LOOP ====================
@@ -445,20 +445,20 @@ public sealed class VoiceTriggerService : IDisposable
         {
             if (hWaveIn != IntPtr.Zero)
             {
-                try { waveInReset(hWaveIn); } catch { }
+                try { waveInReset(hWaveIn); } catch (Exception ignored) { Log.Ignored(ignored); }
                 for (int i = 0; i < bufCount; i++)
                 {
                     if (hdrPtrs[i] != IntPtr.Zero)
                     {
-                        try { waveInUnprepareHeader(hWaveIn, hdrPtrs[i], hdrSize); } catch { }
+                        try { waveInUnprepareHeader(hWaveIn, hdrPtrs[i], hdrSize); } catch (Exception ignored) { Log.Ignored(ignored); }
                         Marshal.FreeHGlobal(hdrPtrs[i]);
                     }
                     if (bufHandles[i].IsAllocated) bufHandles[i].Free();
                 }
-                try { waveInClose(hWaveIn); } catch { }
+                try { waveInClose(hWaveIn); } catch (Exception ignored) { Log.Ignored(ignored); }
             }
-            try { recognizer?.Dispose(); } catch { }
-            try { model?.Dispose(); } catch { }
+            try { recognizer?.Dispose(); } catch (Exception ignored) { Log.Ignored(ignored); }
+            try { model?.Dispose(); } catch (Exception ignored) { Log.Ignored(ignored); }
             _listening = false;
             NotifyStatus();
         }
@@ -473,7 +473,7 @@ public sealed class VoiceTriggerService : IDisposable
         if (_testMode && (isFinal || !string.Equals(trimmed, prevBroadcast, StringComparison.Ordinal)))
         {
             prevBroadcast = trimmed;
-            try { _onHeard(trimmed, isFinal); } catch { }
+            try { _onHeard(trimmed, isFinal); } catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         string? matched = MatchAnyPhrase(trimmed, _phrasesRaw, _sensitivity);
@@ -485,10 +485,10 @@ public sealed class VoiceTriggerService : IDisposable
         _lastTriggerUtc = DateTime.UtcNow;
         _lastTriggeredPhrase = matched;
         _lastTriggerTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
-        try { recognizer.Reset(); } catch { }
+        try { recognizer.Reset(); } catch (Exception ignored) { Log.Ignored(ignored); }
         prevBroadcast = "";
 
-        try { _onTriggered(matched, trimmed, _testMode); } catch { }
+        try { _onTriggered(matched, trimmed, _testMode); } catch (Exception ignored) { Log.Ignored(ignored); }
         NotifyStatus();
     }
 
@@ -514,7 +514,7 @@ public sealed class VoiceTriggerService : IDisposable
             if (doc.RootElement.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String)
                 return el.GetString() ?? "";
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
         return "";
     }
 

@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ClipForge</AssemblyName>
     <RootNamespace>ClipForge</RootNamespace>
-    <Version>2.5.1</Version>
+    <Version>2.6.0</Version>
     <Product>Clip Forge</Product>
     <Company>Pietereq</Company>
     <Description>Błyskawiczny menedżer klipów z gier, rejestrator Instant Replay i kompresor pod Discorda (10 MB)</Description>
@@ -25,8 +25,19 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ClipForge.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.2" />
+    <!-- Newer native SQLite than the one Microsoft.Data.Sqlite asks for: fixes GHSA-2m69-gcr7-jv3q -->
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
     <PackageReference Include="Vosk" Version="0.3.38" />
   </ItemGroup>
+  <!-- The interface lies next to the program, both after a build and after publishing -->
+  <ItemGroup>
+    <Content Include="..\..\web\**\*" LinkBase="web" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
 </Project>

@@ -14,6 +14,16 @@ public sealed class GameProfile
     [JsonPropertyName("mute_media")] public bool MuteMedia { get; set; } = false;
 }
 
+/// <summary>A program seen or added as a game. Ignored entries are the ones marked "to nie jest gra".</summary>
+public sealed class KnownGame
+{
+    [JsonPropertyName("process")] public string Process { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("source")] public string Source { get; set; } = ""; // steam | epic | riot | windows | engine | fullscreen | manual
+    [JsonPropertyName("ignored")] public bool Ignored { get; set; }
+    [JsonPropertyName("last_seen")] public double LastSeen { get; set; }
+}
+
 public sealed class RecorderConfig
 {
     [JsonPropertyName("capture_mode")] public string CaptureMode { get; set; } = "monitor"; // "monitor" | "all_screens" | "window"
@@ -67,6 +77,12 @@ public sealed class AppConfig
     [JsonPropertyName("storage_quota_gb")] public int StorageQuotaGb { get; set; } = 0; // 0 = unlimited
     [JsonPropertyName("storage_quota_mode")] public string StorageQuotaMode { get; set; } = "ask"; // "ask" | "auto"
     [JsonPropertyName("grouped_audio_mixer")] public bool GroupedAudioMixer { get; set; } = true;
+    [JsonPropertyName("encoder_preference")] public string EncoderPreference { get; set; } = ""; // auto | nvenc | amf | qsv | cpu
+    [JsonPropertyName("ui_language")] public string UiLanguage { get; set; } = "pl"; // pl | en
+    [JsonPropertyName("close_to_tray")] public bool CloseToTray { get; set; } = true;
+    [JsonPropertyName("tray_hint_shown")] public bool TrayHintShown { get; set; } = false;
+    [JsonPropertyName("online_game_lookup")] public bool OnlineGameLookup { get; set; } = true;
+    [JsonPropertyName("known_games")] public List<KnownGame> KnownGames { get; set; } = new();
     [JsonPropertyName("prefer_nvenc")] public bool PreferNvenc { get; set; } = true;
     [JsonPropertyName("auto_copy_clipboard")] public bool AutoCopyClipboard { get; set; } = true;
     [JsonPropertyName("toast_notifications")] public bool ToastNotifications { get; set; } = true;
@@ -109,7 +125,7 @@ public static class ConfigStore
                 if (Directory.Exists(full) && !found.Any(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase)))
                     found.Add(full);
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         // 1. Read Medal.tv's own settings.json (finds custom clip locations on any drive!)
@@ -129,7 +145,7 @@ public static class ConfigStore
                 using var doc = JsonDocument.Parse(File.ReadAllText(cfgFile));
                 ExtractMedalClipPaths(doc.RootElement, TryAdd);
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         // 2. Standard Videos\Medal paths
@@ -154,7 +170,7 @@ public static class ConfigStore
                 else if (Directory.Exists(dMedal)) TryAdd(dMedal);
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
 
         return found;
     }
@@ -246,44 +262,39 @@ public static class ConfigStore
         return added;
     }
 
+    private static string? _cachedJson;
+    private static DateTime _cachedStampUtc;
+    private static bool _externalFoldersChecked;
+
+    /// <summary>Returns a private copy: change it freely, then call Save, or better use Update.</summary>
     public static AppConfig Load()
     {
         lock (LockObj)
         {
-            AppConfig? cfg = null;
-            if (File.Exists(AppPaths.ConfigFile))
+            AppConfig cfg = ReadFromDisk();
+            bool dirty = Normalize(cfg);
+            if (!_externalFoldersChecked)
             {
-                try
-                {
-                    cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(AppPaths.ConfigFile), JsonOpts);
-                }
-                catch { }
+                _externalFoldersChecked = true;
+                dirty |= MergeExternalFolders(cfg).Count > 0;
             }
-            cfg ??= new AppConfig();
-            if (cfg.WatchFolders == null || cfg.WatchFolders.Count == 0)
-                cfg.WatchFolders = DetectDefaultWatchFolders();
-
-            string recFull = Path.GetFullPath(string.IsNullOrWhiteSpace(cfg.RecordingsDir) ? AppPaths.RecordingsDir : cfg.RecordingsDir);
-            cfg.RecordingsDir = recFull;
-            if (!cfg.WatchFolders.Any(f => string.Equals(Path.GetFullPath(f), recFull, StringComparison.OrdinalIgnoreCase)))
-                cfg.WatchFolders.Insert(0, recFull);
-
-            cfg.DismissedWatchFolders ??= new();
-            var newlyDetected = MergeExternalFolders(cfg, ignoreDismissed: false);
-
-            if (string.IsNullOrWhiteSpace(cfg.ExportDir)) cfg.ExportDir = AppPaths.ExportsDir;
-            cfg.GameProfiles ??= new();
-            cfg.Recorder ??= new RecorderConfig();
-
-            if (newlyDetected.Count > 0)
+            if (dirty)
             {
-                try
-                {
-                    Directory.CreateDirectory(AppPaths.DataDir);
-                    File.WriteAllText(AppPaths.ConfigFile, JsonSerializer.Serialize(cfg, JsonOpts));
-                }
-                catch { }
+                try { Save(cfg); }
+                catch (Exception ex) { Log.Warn("ustawienia", "Nie udało się zapisać uzupełnionych ustawień", ex); }
             }
+            return cfg;
+        }
+    }
+
+    /// <summary>Reads, changes and writes the settings as one step, so parallel changes do not overwrite each other.</summary>
+    public static AppConfig Update(Action<AppConfig> change)
+    {
+        lock (LockObj)
+        {
+            var cfg = Load();
+            change(cfg);
+            Save(cfg);
             return cfg;
         }
     }
@@ -293,7 +304,84 @@ public static class ConfigStore
         lock (LockObj)
         {
             Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(AppPaths.ConfigFile, JsonSerializer.Serialize(cfg, JsonOpts));
+            string json = JsonSerializer.Serialize(cfg, JsonOpts);
+            AtomicFile.WriteAllText(AppPaths.ConfigFile, json, keepBackup: true);
+            _cachedJson = json;
+            _cachedStampUtc = File.GetLastWriteTimeUtc(AppPaths.ConfigFile);
         }
+    }
+
+    private static AppConfig ReadFromDisk()
+    {
+        string file = AppPaths.ConfigFile;
+        string backup = file + ".bak";
+        if (!File.Exists(file) && !File.Exists(backup)) return new AppConfig();
+
+        if (_cachedJson != null && File.Exists(file) && File.GetLastWriteTimeUtc(file) == _cachedStampUtc)
+            return JsonSerializer.Deserialize<AppConfig>(_cachedJson, JsonOpts) ?? new AppConfig();
+
+        if (File.Exists(file))
+        {
+            try
+            {
+                string json = File.ReadAllText(file);
+                var cfg = JsonSerializer.Deserialize<AppConfig>(json, JsonOpts) ?? throw new JsonException("pusty plik ustawień");
+                _cachedJson = json;
+                _cachedStampUtc = File.GetLastWriteTimeUtc(file);
+                return cfg;
+            }
+            catch (JsonException ex)
+            {
+                Log.Error("ustawienia", "Plik ustawień jest uszkodzony, wczytuję kopię zapasową", ex);
+                try { File.Copy(file, $"{file}.uszkodzony-{DateTime.Now:yyyyMMdd-HHmmss}", overwrite: true); }
+                catch (Exception copyEx) { Log.Warn("ustawienia", "Nie udało się odłożyć uszkodzonego pliku", copyEx); }
+            }
+        }
+
+        if (File.Exists(backup))
+        {
+            try
+            {
+                var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(backup), JsonOpts);
+                if (cfg != null) { Save(cfg); return cfg; }
+            }
+            catch (Exception ex) { Log.Error("ustawienia", "Kopia zapasowa ustawień też jest nieczytelna", ex); }
+        }
+        return new AppConfig();
+    }
+
+    /// <summary>Fills in missing values. Returns true when something had to be added.</summary>
+    private static bool Normalize(AppConfig cfg)
+    {
+        bool changed = false;
+        cfg.DismissedWatchFolders ??= new();
+        cfg.GameProfiles ??= new();
+        cfg.KnownGames ??= new();
+        cfg.Recorder ??= new RecorderConfig();
+        cfg.Recorder.AudioApps ??= new();
+        if (string.IsNullOrWhiteSpace(cfg.ExportDir)) cfg.ExportDir = AppPaths.ExportsDir;
+        if (cfg.WatchFolders == null || cfg.WatchFolders.Count == 0)
+        {
+            cfg.WatchFolders = DetectDefaultWatchFolders();
+            changed = true;
+        }
+
+        string recFull = Path.GetFullPath(string.IsNullOrWhiteSpace(cfg.RecordingsDir) ? AppPaths.RecordingsDir : cfg.RecordingsDir);
+        cfg.RecordingsDir = recFull;
+        if (!cfg.WatchFolders.Any(f => string.Equals(Path.GetFullPath(f), recFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            cfg.WatchFolders.Insert(0, recFull);
+            changed = true;
+        }
+
+        // Older versions only had an on/off switch for NVENC
+        if (cfg.EncoderPreference is not ("auto" or "nvenc" or "amf" or "qsv" or "cpu"))
+        {
+            cfg.EncoderPreference = cfg.PreferNvenc ? "auto" : "cpu";
+            changed = true;
+        }
+        cfg.PreferNvenc = cfg.EncoderPreference != "cpu";
+        if (cfg.UiLanguage is not ("pl" or "en")) cfg.UiLanguage = "pl";
+        return changed;
     }
 }

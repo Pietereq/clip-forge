@@ -1,0 +1,30 @@
+<!-- Builds dist\ClipForge-Setup.exe: program, interface, ffmpeg and licenses in one file.
+     Usage: dotnet build tools/installer.proj -p:Ffmpeg=C:\path\ffmpeg.exe -->
+<Project DefaultTargets="Build">
+  <PropertyGroup>
+    <Root>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</Root>
+    <App>$(Root)\dist_app</App>
+    <Out>$(Root)\dist</Out>
+    <Payload>$(Root)\src\ClipForge.Installer\payload.zip</Payload>
+    <Single>-c Release -r win-x64 --no-self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none</Single>
+  </PropertyGroup>
+
+  <Target Name="Restore" />
+
+  <Target Name="Build">
+    <Error Condition="!Exists('$(Ffmpeg)')" Text="Podaj ścieżkę do ffmpeg.exe: -p:Ffmpeg=C:\sciezka\ffmpeg.exe" />
+    <RemoveDir Directories="$(App);$(Out)" />
+    <Exec Command="dotnet publish &quot;$(Root)\src\ClipForge\ClipForge.csproj&quot; $(Single) -o &quot;$(App)&quot;" />
+    <ItemGroup>
+      <Notice Include="$(Root)\LICENSE;$(Root)\THIRD-PARTY-NOTICES.md" />
+      <LicenseText Include="$(Root)\licenses\*" />
+    </ItemGroup>
+    <Copy SourceFiles="$(Ffmpeg)" DestinationFiles="$(App)\bin\ffmpeg.exe" />
+    <Copy SourceFiles="@(Notice)" DestinationFolder="$(App)" />
+    <Copy SourceFiles="@(LicenseText)" DestinationFolder="$(App)\licenses" />
+    <ZipDirectory SourceDirectory="$(App)" DestinationFile="$(Payload)" Overwrite="true" />
+    <Exec Command="dotnet publish &quot;$(Root)\src\ClipForge.Installer\ClipForge.Installer.csproj&quot; $(Single) -o &quot;$(Out)&quot;" />
+    <GetFileHash Files="$(Out)\ClipForge-Setup.exe" Algorithm="SHA256"><Output TaskParameter="Hash" PropertyName="Sum" /></GetFileHash>
+    <Message Importance="high" Text="$(Out)\ClipForge-Setup.exe  SHA-256: $(Sum)" />
+  </Target>
+</Project>

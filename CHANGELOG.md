@@ -1,5 +1,47 @@
 # Changelog — Clip Forge
 
+## v2.6.0 (2026-12-29) — Bez portu, kolejka eksportu, AMD i Intel, wersja angielska
+
+### Bezpieczeństwo i prywatność
+- **Program nie otwiera już portu 8765.** Okno rozmawia z programem bezpośrednio, więc obce strony nie mogą nim sterować.
+- Wysłać, skopiować lub pokazać w Eksploratorze można tylko klipy z biblioteki i pliki wyeksportowane przez Clip Forge.
+- Aktualizacja sprawdza sumę SHA-256 instalatora i przerywa, gdy się nie zgadza.
+- Tytuły ścieżek i nazwy okien nie są już czytane jako HTML.
+- Do sklepu Steam trafiają tylko nazwy rozpoznanych gier. Można to wyłączyć w Ustawieniach.
+- Nowsza wersja SQLite bez znanej luki. Czcionki nie są już pobierane z internetu.
+
+### Nowe
+- **Kodowanie na kartach AMD i Intel** oraz wybór kodera w Ustawieniach.
+- **Kolejka eksportu** z postępem i przyciskiem „Anuluj”.
+- **Lista gier**: popraw nazwę, dodaj grę albo oznacz „To nie jest gra”.
+- **Diagnostyka**: zgubione klatki, użyty koder, ostatnie problemy i plik dziennika.
+- **Wersja angielska** interfejsu.
+- Biblioteka działa z klawiatury: strzałki, Enter, Shift+F10.
+
+### Naprawione: nagrywanie
+- Zwykłe okna nie są już brane za gry, a zmiana okna nie zeruje bufora.
+- Discord włączony w trakcie gry trafia na własną ścieżkę bez zerowania bufora.
+- Skrót działa także z wciśniętym Shift lub Ctrl. Nieudany zapis daje dźwięk i komunikat.
+- Zamknięcie okna chowa program przy zegarze zamiast kończyć nagrywanie. Drugie uruchomienie pokazuje schowane okno.
+- Przerwane nagranie jest odzyskiwane przy następnym starcie.
+- Usunięte możliwe zawieszenie przy zamykaniu w chwili startu nagrywania.
+
+### Naprawione: edycja i eksport
+- Zmiana prędkości daje film o właściwej długości.
+- Sklejanie bierze wszystkie ścieżki dźwięku i przyjmuje klipy bez dźwięku.
+- Limit rozmiaru jest pilnowany do skutku, także dla GIF-ów.
+- Zmniejszony lub przycięty klip zachowuje tytuł, opis, folder, gwiazdkę i markery.
+- Znak „%” w napisie na filmie nie psuje eksportu.
+- Przyciski eksportu są widoczne także w węższym oknie.
+- Awaria w trakcie zapisu nie zeruje ustawień.
+
+### Dla programistów
+- Testy (`tests/ClipForge.Tests`), GitHub Actions i skrypt `tools/installer.proj`.
+- `app.js` i serwer podzielone na mniejsze pliki. Błędy trafiają do dziennika zamiast znikać.
+- Dodana informacja o licencjach składników, m.in. FFmpeg na GPL v3.
+
+---
+
 ## v2.5.1 (2026-12-19) — Zero-Copy GPU Capture (`ddagrab` → NVENC) & Niższe zużycie GPU/CPU/RAM
 
 - **Zero-Copy GPU pipeline (`ddagrab` → `av1_nvenc` / `hevc_nvenc` / `h264_nvenc`)**: Przy nagrywaniu z NVENC w natywnej rozdzielczości (bez downscalingu i HDR tonemap) klatki D3D11 trafiają bezpośrednio z VRAM do enkodera NVENC z pominięciem `hwdownload` przez PCIe. W testach na monitorze 1440p60 zmniejsza to obciążenie silnika 3D GPU z **~3% do ~0,9%**, zużycie RAM `ffmpeg.exe` z **~249 MB do ~112 MB**, a zużycie CPU z **~6,9% do ~0,3%**.

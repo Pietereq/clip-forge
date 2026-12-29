@@ -7,6 +7,7 @@ public static class AppPaths
     public static string RootDir { get; }
     public static string DataDir { get; }
     public static string CacheDir { get; }
+    public static string LogsDir { get; }
     public static string ThumbsDir { get; }
     public static string StripsDir { get; }
     public static string TracksDir { get; }
@@ -20,6 +21,12 @@ public static class AppPaths
     public static string MetaCacheFile { get; }
     public static string DbFile { get; }
     public static string FfmpegExe { get; }
+    public static bool IsCustomDataDir { get; }
+
+    /// <summary>Name shared by all copies that use the same data folder.</summary>
+    public static string InstanceName => IsCustomDataDir
+        ? "ClipForge_" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(DataDir.ToLowerInvariant())))[..12]
+        : "ClipForge_SingleInstance_Mutex_v2";
 
     public static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -33,7 +40,11 @@ public static class AppPaths
         string? found = FindRoot(baseDir);
         RootDir = found ?? baseDir;
 
-        DataDir = Path.Combine(RootDir, "data");
+        // Separate data folder for tests and portable setups; also gives that copy its own single-instance lock.
+        string? customData = Environment.GetEnvironmentVariable("CLIPFORGE_DATA_DIR");
+        IsCustomDataDir = !string.IsNullOrWhiteSpace(customData);
+        DataDir = IsCustomDataDir ? Path.GetFullPath(customData!) : Path.Combine(RootDir, "data");
+        LogsDir = Path.Combine(DataDir, "logs");
         CacheDir = Path.Combine(DataDir, "cache");
         ThumbsDir = Path.Combine(CacheDir, "thumbs");
         StripsDir = Path.Combine(CacheDir, "strips");
@@ -48,12 +59,14 @@ public static class AppPaths
         MetaCacheFile = Path.Combine(CacheDir, "media_cache.json");
         DbFile = Path.Combine(DataDir, "clipforge.db");
 
-        foreach (var d in new[] { DataDir, CacheDir, ThumbsDir, StripsDir, TracksDir, PeaksDir, CoversDir, BufferDir, RecordingsDir, ExportsDir })
+        foreach (var d in new[] { DataDir, LogsDir, CacheDir, ThumbsDir, StripsDir, TracksDir, PeaksDir, CoversDir, BufferDir, RecordingsDir, ExportsDir })
             Directory.CreateDirectory(d);
 
         string localFf = Path.Combine(RootDir, "bin", "ffmpeg.exe");
         string besideFf = Path.Combine(baseDir, "bin", "ffmpeg.exe");
-        if (File.Exists(localFf)) FfmpegExe = localFf;
+        string? customFf = Environment.GetEnvironmentVariable("CLIPFORGE_FFMPEG");
+        if (!string.IsNullOrWhiteSpace(customFf) && File.Exists(customFf)) FfmpegExe = customFf;
+        else if (File.Exists(localFf)) FfmpegExe = localFf;
         else if (File.Exists(besideFf)) FfmpegExe = besideFf;
         else FfmpegExe = "ffmpeg";
     }
@@ -63,8 +76,8 @@ public static class AppPaths
         var dir = new DirectoryInfo(start);
         for (int i = 0; i < 6 && dir != null; i++)
         {
-            if (Directory.Exists(Path.Combine(dir.FullName, "web")) &&
-                Directory.Exists(Path.Combine(dir.FullName, "bin")))
+            // web/index.html is enough: a fresh source checkout has no bin/ folder yet
+            if (File.Exists(Path.Combine(dir.FullName, "web", "index.html")))
                 return dir.FullName;
             dir = dir.Parent;
         }

@@ -87,7 +87,7 @@
                                Foreground="#F4F6FA"
                                Margin="0,2,0,0"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="Kliknij, aby otworzyć w edytorze"
+                    <TextBlock x:Name="HintLabel" Text="Kliknij, aby otworzyć w edytorze"
                                FontFamily="Segoe UI"
                                FontSize="11"
                                Foreground="#6E788A"

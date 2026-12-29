@@ -29,6 +29,7 @@ public partial class InstallerWindow : Window
             catch { }
         };
 
+        VersionText.Text = "v" + InstallerLogic.Version;
         string defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipForge");
         string cleanUpdate = (updateDir ?? "").Trim().Trim('"').TrimEnd('\\', '/');
         PathBox.Text = string.IsNullOrWhiteSpace(cleanUpdate) ? defaultDir : cleanUpdate;
@@ -36,7 +37,7 @@ public partial class InstallerWindow : Window
         if (!string.IsNullOrWhiteSpace(cleanUpdate))
         {
             _isUpdate = true;
-            SubtitleText.Text = "Aktualizacja istniejącej instalacji Clip Forge do wersji v2.5.1";
+            SubtitleText.Text = $"Aktualizacja istniejącej instalacji Clip Forge do wersji v{InstallerLogic.Version}";
             InstallBtn.Content = "Zaktualizuj teraz";
             Loaded += (_, _) => StartInstall();
         }
@@ -113,6 +114,9 @@ public partial class InstallerWindow : Window
 public static class InstallerLogic
 {
     private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipForge";
+    /// <summary>Taken from the project file, so the number is kept in one place.</summary>
+    public static string Version => typeof(InstallerLogic).Assembly.GetName().Version?.ToString(3) ?? "";
+
     private const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     public static void Install(string targetDir, bool createDesktop, bool createStartMenu, bool autostart, Action<double, string> onProgress)
@@ -161,6 +165,9 @@ public static class InstallerLogic
             double pct = 15.0 + (done * 70.0 / total);
             onProgress(pct, $"Kopiowanie: {entry.Name}");
         }
+
+        // Up to 2.5.1 the whole interface was in this file
+        try { File.Delete(Path.Combine(fullTarget, "web", "app.js")); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
         // Copy installer itself as Uninstaller helper
         string uninstaller = Path.Combine(targetDir, "Uninstall-ClipForge.exe");
@@ -260,7 +267,7 @@ public static class InstallerLogic
         {
             using var key = Registry.CurrentUser.CreateSubKey(UninstallRegPath);
             key.SetValue("DisplayName", "Clip Forge");
-            key.SetValue("DisplayVersion", "2.5.1");
+            key.SetValue("DisplayVersion", Version);
             key.SetValue("Publisher", "Pietereq");
             key.SetValue("InstallLocation", installDir);
             key.SetValue("DisplayIcon", $"{appExe},0");

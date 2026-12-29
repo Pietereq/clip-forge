@@ -19,6 +19,8 @@ ClipForge.bat
 payload.zip
 src/*/bin/
 src/*/obj/
+tests/*/bin/
+tests/*/obj/
 .vs/
 *.user
 *.suo

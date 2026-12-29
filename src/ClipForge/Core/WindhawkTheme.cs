@@ -48,7 +48,7 @@ public sealed class WindhawkThemeWatcher : IDisposable
                     }
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
         return null;
     }
@@ -80,7 +80,7 @@ public sealed class WindhawkThemeWatcher : IDisposable
                         _onColorChanged(color);
                     }
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
                 try { await Task.Delay(750, _cts.Token); } catch { break; }
             }
         });

@@ -4,9 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Clip Forge</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -22,7 +19,7 @@
         </div>
         <div class="brand-meta">
           <span class="brand-name">Clip Forge</span>
-          <span class="brand-sub" id="accentSubLabel">NVENC Studio</span>
+          <span class="brand-sub" id="accentSubLabel"></span>
         </div>
       </div>
 
@@ -235,8 +232,8 @@
                 <label>Kodek nagrywania</label>
                 <select id="recVideoCodec" class="select-ctrl">
                   <option value="auto" selected>Auto (AV1/HEVC — 3× mniejsze)</option>
-                  <option value="av1">AV1 NVENC (RTX 40/50)</option>
-                  <option value="hevc">HEVC / H.265 NVENC</option>
+                  <option value="av1">AV1 (nowsze karty)</option>
+                  <option value="hevc">HEVC / H.265</option>
                   <option value="h264">H.264 (Klasyczny, cięższy)</option>
                 </select>
               </div>
@@ -390,6 +387,7 @@
             </div>
           </div>
           <div class="nle-top-right">
+            <button class="btn-secondary btn-xs hidden" id="btnEditorJobs" type="button"></button>
             <button class="icon-btn" id="btnEditorSettings" type="button" title="Ustawienia">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
             </button>
@@ -583,7 +581,7 @@
                     <label for="optCodec">Kodek wideo</label>
                     <select id="optCodec" class="select-ctrl">
                       <option value="h264" selected>H.264 — 100% Discord inline (Zalecany)</option>
-                      <option value="av1">AV1 NVENC — 2× ostrzejszy (Discord OK)</option>
+                      <option value="av1">AV1 — 2× ostrzejszy (Discord OK)</option>
                       <option value="hevc">HEVC / H.265 — archiwum / lokalnie</option>
                     </select>
                   </div>
@@ -675,6 +673,7 @@
                     <strong class="mono-val" id="progressPct">0%</strong>
                   </div>
                   <div class="progress-rail"><div class="progress-fill" id="progressBar"></div></div>
+                  <button class="btn-secondary btn-xs" id="btnCancelExport" type="button">Anuluj eksport</button>
                 </div>
 
                 <div class="result-panel hidden" id="resultBox">
@@ -811,7 +810,7 @@
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h3>Ustawienia Clip Forge</h3>
-        <button class="icon-btn-sm" data-close-modal="settingsModal" type="button">✕</button>
+        <button class="icon-btn-sm" data-close-modal="settingsModal" type="button" aria-label="Zamknij">✕</button>
       </div>
       <div class="modal-body">
         <div class="settings-section">
@@ -993,10 +992,30 @@
             </label>
 
             <label class="switch-row">
-              <input type="checkbox" id="cfgPreferNvenc" checked />
+              <input type="checkbox" id="cfgCloseToTray" checked />
               <span class="switch-ui"></span>
-              <span>Akceleracja sprzętowa GPU (NVIDIA NVENC)</span>
+              <span>Zamknięcie okna zostawia program przy zegarze (nagrywanie i czekanie na grę działają dalej)</span>
             </label>
+
+            <div class="deck-row-2">
+              <div class="field-grp">
+                <label for="cfgEncoder">Koder wideo (nagrywanie i eksport)</label>
+                <select id="cfgEncoder" class="select-ctrl">
+                  <option value="auto">Auto (najszybszy dostępny)</option>
+                  <option value="nvenc">NVIDIA NVENC</option>
+                  <option value="amf">AMD AMF</option>
+                  <option value="qsv">Intel QSV</option>
+                  <option value="cpu">Procesor (wolniej)</option>
+                </select>
+              </div>
+              <div class="field-grp">
+                <label for="cfgLanguage">Język / Language</label>
+                <select id="cfgLanguage" class="select-ctrl" data-user>
+                  <option value="pl">Polski</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1083,13 +1102,13 @@
             <label class="switch-row">
               <input type="checkbox" id="cfgDynamicAudio" checked />
               <span class="switch-ui"></span>
-              <span>Bezpieczne dynamiczne audio (dodaje ścieżkę nowo uruchomionej gry bez zerowania bufora w trakcie meczu)</span>
+              <span>Dołączaj w trakcie nagrywania dźwięk nowo uruchomionych programów, np. Discorda (bufor zostaje nietknięty)</span>
             </label>
 
             <label class="switch-row">
               <input type="checkbox" id="cfgMicLiveDenoise" />
               <span class="switch-ui"></span>
-              <span>Filtr mikrofonu na żywo podczas nagrywania (odszumianie FFT + filtr dolnoprzepustowy 85 Hz)</span>
+              <span>Filtr mikrofonu na żywo podczas nagrywania (odszumianie FFT + filtr górnoprzepustowy 85 Hz)</span>
             </label>
 
             <label class="switch-row">
@@ -1119,7 +1138,7 @@
                 <label for="cfgStorageQuotaMode">Po przekroczeniu limitu</label>
                 <select id="cfgStorageQuotaMode" class="select-ctrl">
                   <option value="ask" selected>Zapytaj mnie i zaproponuj klipy (Zalecane)</option>
-                  <option value="auto">Automatycznie przenieś najstarsze do Kosza</option>
+                  <option value="auto">Automatycznie przenieś najstarsze do Kosza (miejsce zwolni jego opróżnienie)</option>
                 </select>
               </div>
             </div>
@@ -1205,6 +1224,23 @@
               <button class="btn-primary btn-xs" id="btnAddGameProfile" type="button">+ Dodaj profil</button>
             </div>
           </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="section-cap">Lista gier</div>
+          <p class="tiny-label settings-note">Od tej listy zależą nazwy klipów, profile i automatyczny start. Popraw nazwę albo oznacz program, który grą nie jest.</p>
+          <div class="game-profiles-list scroll-list" id="knownGamesList"></div>
+          <div class="add-row">
+            <select id="gameAddSelect" class="select-ctrl" aria-label="Program do dodania"></select>
+            <button class="btn-secondary btn-xs" id="btnAddGame" type="button">+ Dodaj jako grę</button>
+          </div>
+          <label class="switch-row" style="margin-top:10px;">
+            <input type="checkbox" id="cfgOnlineLookup" checked />
+            <span class="switch-ui"></span>
+            <span>Szukaj okładek w sklepie Steam (wysyła tam nazwy rozpoznanych gier)</span>
+          </label>
         </div>
 
         <hr class="divider" />
@@ -1321,6 +1357,22 @@
             <div class="progress-rail"><div class="progress-fill" id="updateProgressBar"></div></div>
           </div>
         </div>
+
+        <hr class="divider" />
+
+        <div class="settings-section">
+          <div class="section-cap">Diagnostyka</div>
+          <div class="plan-summary" id="diagSummary"></div>
+          <div class="label-between" style="margin:12px 0 8px;">
+            <strong class="diag-heading">Ostatnie problemy</strong>
+            <div class="history-actions">
+              <button class="btn-secondary btn-xs" id="btnDiagClear" type="button">Wyczyść listę</button>
+              <button class="btn-secondary btn-xs" id="btnDiagLog" type="button">Pokaż plik dziennika</button>
+            </div>
+          </div>
+          <div class="tiny-label" id="diagNoProblems">Brak problemów od uruchomienia programu.</div>
+          <div class="diag-problems scroll-list" id="diagProblems"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1330,7 +1382,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3>Nowy folder</h3>
-        <button class="icon-btn-sm" data-close-modal="newFolderModal" type="button">✕</button>
+        <button class="icon-btn-sm" data-close-modal="newFolderModal" type="button" aria-label="Zamknij">✕</button>
       </div>
       <div class="modal-body">
         <div class="field-grp">
@@ -1349,10 +1401,15 @@
   <div class="modal-backdrop hidden" id="historyModal">
     <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>Historia eksportów</h3>
-        <button class="icon-btn-sm" data-close-modal="historyModal" type="button">✕</button>
+        <h3>Eksporty</h3>
+        <button class="icon-btn-sm" data-close-modal="historyModal" type="button" aria-label="Zamknij">✕</button>
       </div>
       <div class="modal-body">
+        <div id="jobsModalSection" class="hidden">
+          <div class="section-cap">Kolejka</div>
+          <div class="job-list" id="jobsModalList"></div>
+          <div class="section-cap">Historia eksportów</div>
+        </div>
         <div class="history-list" id="historyList"></div>
       </div>
     </div>
@@ -1363,7 +1420,7 @@
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h3>Propozycja zwolnienia miejsca na dysku</h3>
-        <button class="icon-btn-sm" data-close-modal="storageCleanupModal" type="button">✕</button>
+        <button class="icon-btn-sm" data-close-modal="storageCleanupModal" type="button" aria-label="Zamknij">✕</button>
       </div>
       <div class="modal-body">
         <div class="cleanup-summary-bar">
@@ -1387,7 +1444,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3>Zmień nazwę klipu</h3>
-        <button class="icon-btn-sm" data-close-modal="renameClipModal" type="button">✕</button>
+        <button class="icon-btn-sm" data-close-modal="renameClipModal" type="button" aria-label="Zamknij">✕</button>
       </div>
       <div class="modal-body">
         <div class="field-grp">
@@ -1453,7 +1510,31 @@
     </button>
   </div>
 
+  <aside class="jobs-dock hidden" id="jobsDock" aria-label="Kolejka eksportu">
+    <div class="section-cap">Kolejka eksportu</div>
+    <div class="job-list" id="jobsDockList"></div>
+  </aside>
+
   <div class="toast-stack" id="toastContainer"></div>
-  <script src="/static/app.js"></script>
+  <!-- Plain scripts sharing one scope; the order matters and boot.js goes last -->
+  <script src="/static/js/i18n.js"></script>
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/jobs.js"></script>
+  <script src="/static/js/messages.js"></script>
+  <script src="/static/js/library.js"></script>
+  <script src="/static/js/gallery.js"></script>
+  <script src="/static/js/recorder.js"></script>
+  <script src="/static/js/editor.js"></script>
+  <script src="/static/js/editor-overlays.js"></script>
+  <script src="/static/js/export.js"></script>
+  <script src="/static/js/voice.js"></script>
+  <script src="/static/js/settings.js"></script>
+  <script src="/static/js/diagnostics.js"></script>
+  <script src="/static/js/storage.js"></script>
+  <script src="/static/js/gallery-events.js"></script>
+  <script src="/static/js/editor-events.js"></script>
+  <script src="/static/js/hotkeys.js"></script>
+  <script src="/static/js/context-menu.js"></script>
+  <script src="/static/js/boot.js"></script>
 </body>
 </html>

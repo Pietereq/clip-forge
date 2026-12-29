@@ -25,7 +25,10 @@ public sealed class WasapiPipeSession : IDisposable
 {
     public string PipeName { get; }
     public string PipePath => $@"\\.\pipe\{PipeName}";
-    public string TrackLabel { get; }
+    public string TrackLabel { get; private set; }
+    /// <summary>False for a reserve track that no program uses yet.</summary>
+    public bool IsAssigned { get; private set; } = true;
+    private uint _pendingPid;
     private readonly CancellationTokenSource _cts = new();
     private readonly ManualResetEventSlim _pipeReady = new(false);
     private readonly Thread _thread;
@@ -43,7 +46,7 @@ public sealed class WasapiPipeSession : IDisposable
             }
             catch (Exception ex)
             {
-                Error = ex.Message;
+                if (ex is not OperationCanceledException) ReportError(ex.Message);
                 _pipeReady.Set();
             }
         })
@@ -54,12 +57,41 @@ public sealed class WasapiPipeSession : IDisposable
         _thread.Start();
     }
 
+    internal static WasapiPipeSession CreateSpare(string pipeName, Func<WasapiPipeSession, Action<string, ManualResetEventSlim, CancellationToken>> runner)
+    {
+        WasapiPipeSession? self = null;
+        var ready = new ManualResetEventSlim(false);
+        self = new WasapiPipeSession(pipeName, "", (pipe, r, ct) =>
+        {
+            ready.Wait(ct);
+            runner(self!)(pipe, r, ct);
+        }) { IsAssigned = false };
+        ready.Set();
+        return self;
+    }
+
+    /// <summary>Points a reserve track at a program that started making sound after recording began.</summary>
+    public void Assign(uint pid, string label)
+    {
+        TrackLabel = label;
+        IsAssigned = true;
+        Volatile.Write(ref _pendingPid, pid);
+    }
+
+    internal uint TakePendingPid() => Interlocked.Exchange(ref _pendingPid, 0);
+
+    internal void ReportError(string message)
+    {
+        Error = message;
+        Log.Warn("dźwięk", $"Ścieżka „{TrackLabel}”: {message}");
+    }
+
     public bool WaitPipeReady(int ms = 3000) => _pipeReady.Wait(ms) && Error == null;
 
     public void Dispose()
     {
         _cts.Cancel();
-        try { _thread.Join(1200); } catch { }
+        try { _thread.Join(1200); } catch (Exception ignored) { Log.Ignored(ignored); }
         _pipeReady.Dispose();
         _cts.Dispose();
     }
@@ -128,7 +160,7 @@ public static class WasapiEngine
                         if (excludeSystemNoise && NoiseProcesses.Contains(pname)) continue;
 
                         string title = "";
-                        try { title = proc.MainWindowTitle ?? ""; } catch { }
+                        try { title = proc.MainWindowTitle ?? ""; } catch (Exception ignored) { Log.Ignored(ignored); }
                         string friendly = FriendlyAppName(pname, title);
 
                         if (!byProc.TryGetValue(pname, out var existing) || state == 1)
@@ -143,10 +175,10 @@ public static class WasapiEngine
                             };
                         }
                     }
-                    catch { }
+                    catch (Exception ignored) { Log.Ignored(ignored); }
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
 
             return byProc.Values
                 .OrderByDescending(x => x.active)
@@ -170,7 +202,7 @@ public static class WasapiEngine
                     if (enumerator.GetDefaultAudioEndpoint(1, 1, out var defDev) == 0 && defDev != null)
                         defDev.GetId(out defaultId);
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
 
                 Marshal.ThrowExceptionForHR(coll.GetCount(out uint count));
                 for (uint i = 0; i < count; i++)
@@ -186,7 +218,7 @@ public static class WasapiEngine
                     });
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
             return list;
         });
     }
@@ -195,32 +227,92 @@ public static class WasapiEngine
     {
         return new WasapiPipeSession(pipeName, label, (pipe, ready, ct) =>
         {
-            var actParams = new AUDIOCLIENT_ACTIVATION_PARAMS
-            {
-                ActivationType = 1,
-                TargetProcessId = pid,
-                ProcessLoopbackMode = 0
-            };
-            int size = Marshal.SizeOf<AUDIOCLIENT_ACTIVATION_PARAMS>();
-            IntPtr pParams = Marshal.AllocHGlobal(size);
-            try
-            {
-                Marshal.StructureToPtr(actParams, pParams, false);
-                var prop = new PROPVARIANT_BLOB { vt = 65, cbSize = (uint)size, pBlobData = pParams };
-                var handler = new ActivateCompletionHandler();
-                Guid iidAudioClient = typeof(IAudioClient).GUID;
-                Marshal.ThrowExceptionForHR(ActivateAudioInterfaceAsync(
-                    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ref iidAudioClient, ref prop, handler, out _));
-                if (!handler.Wait(4000)) throw new TimeoutException("Process loopback activation timeout");
-                Marshal.ThrowExceptionForHR(handler.ActivateResult);
-                var client = (IAudioClient)handler.ActivatedInterface;
-                RunCaptureLoop(client, AUDCLNT_STREAMFLAGS_LOOPBACK, pipe, ready, ct);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(pParams);
-            }
+            RunCaptureLoop(ActivateProcessClient(pid), AUDCLNT_STREAMFLAGS_LOOPBACK, pipe, ready, ct);
         });
+    }
+
+    /// <summary>
+    /// A reserve track: silence until a program is assigned, then that program's sound.
+    /// Thanks to it Discord opened mid-game is recorded without restarting the capture and losing the buffer.
+    /// </summary>
+    public static WasapiPipeSession StartSpare(string pipeName) =>
+        WasapiPipeSession.CreateSpare(pipeName, session => (pipe, ready, ct) => RunSpareLoop(session, pipe, ready, ct));
+
+    private static IAudioClient ActivateProcessClient(uint pid)
+    {
+        var actParams = new AUDIOCLIENT_ACTIVATION_PARAMS
+        {
+            ActivationType = 1,
+            TargetProcessId = pid,
+            ProcessLoopbackMode = 0
+        };
+        int size = Marshal.SizeOf<AUDIOCLIENT_ACTIVATION_PARAMS>();
+        IntPtr pParams = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(actParams, pParams, false);
+            var prop = new PROPVARIANT_BLOB { vt = 65, cbSize = (uint)size, pBlobData = pParams };
+            var handler = new ActivateCompletionHandler();
+            Guid iidAudioClient = typeof(IAudioClient).GUID;
+            Marshal.ThrowExceptionForHR(ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ref iidAudioClient, ref prop, handler, out _));
+            if (!handler.Wait(4000)) throw new TimeoutException("Process loopback activation timeout");
+            Marshal.ThrowExceptionForHR(handler.ActivateResult);
+            return (IAudioClient)handler.ActivatedInterface;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pParams);
+        }
+    }
+
+    private static void RunSpareLoop(WasapiPipeSession session, string pipeName, ManualResetEventSlim ready, CancellationToken ct)
+    {
+        using var server = new NamedPipeServerStream(
+            pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 48000 * FrameSize);
+        ready.Set();
+        try { server.WaitForConnectionAsync(ct).GetAwaiter().GetResult(); }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException) { return; }
+
+        var writer = new PipeAudioWriter(server);
+        IAudioClient? client = null;
+        IAudioCaptureClient? capture = null;
+        try
+        {
+            while (!ct.IsCancellationRequested && server.IsConnected)
+            {
+                uint pid = session.TakePendingPid();
+                if (pid != 0)
+                {
+                    try { client?.Stop(); } catch (COMException) { }
+                    capture = null;
+                    try
+                    {
+                        client = ActivateProcessClient(pid);
+                        capture = OpenCapture(client, AUDCLNT_STREAMFLAGS_LOOPBACK);
+                        Marshal.ThrowExceptionForHR(client.Start());
+                    }
+                    catch (Exception ex)
+                    {
+                        client = null;
+                        capture = null;
+                        session.ReportError(ex.Message);
+                    }
+                }
+
+                bool gotData = capture != null && writer.Drain(capture);
+                if (!gotData)
+                {
+                    writer.FillSilence();
+                    Thread.Sleep(capture == null ? 20 : 5);
+                }
+            }
+        }
+        catch (IOException) { /* ffmpeg closed its end */ }
+        finally
+        {
+            try { client?.Stop(); } catch (COMException) { }
+        }
     }
 
     public static WasapiPipeSession StartSystemLoopback(string pipeName, string label)
@@ -256,7 +348,9 @@ public static class WasapiEngine
         });
     }
 
-    private static void RunCaptureLoop(IAudioClient client, uint streamFlags, string pipeName, ManualResetEventSlim ready, CancellationToken ct)
+    private const int FrameSize = 4; // 16-bit stereo
+
+    private static IAudioCaptureClient OpenCapture(IAudioClient client, uint streamFlags)
     {
         var fmt = new WAVEFORMATEX
         {
@@ -264,8 +358,8 @@ public static class WasapiEngine
             nChannels = 2,
             nSamplesPerSec = 48000,
             wBitsPerSample = 16,
-            nBlockAlign = 4,
-            nAvgBytesPerSec = 48000 * 4,
+            nBlockAlign = FrameSize,
+            nAvgBytesPerSec = 48000 * FrameSize,
             cbSize = 0
         };
         IntPtr pFmt = Marshal.AllocHGlobal(Marshal.SizeOf<WAVEFORMATEX>());
@@ -281,72 +375,81 @@ public static class WasapiEngine
 
         Guid iidCap = typeof(IAudioCaptureClient).GUID;
         Marshal.ThrowExceptionForHR(client.GetService(ref iidCap, out var capObj));
-        var capture = (IAudioCaptureClient)capObj;
+        return (IAudioCaptureClient)capObj;
+    }
 
+    /// <summary>Feeds one pipe and pads gaps with silence, so every track stays in step with the clock.</summary>
+    private sealed class PipeAudioWriter
+    {
+        private readonly NamedPipeServerStream _pipe;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly byte[] _silence = new byte[4800 * FrameSize];
+        private byte[] _buf = new byte[48000 * FrameSize];
+        private long _frames;
+
+        public PipeAudioWriter(NamedPipeServerStream pipe) => _pipe = pipe;
+
+        public bool Drain(IAudioCaptureClient capture)
+        {
+            if (capture.GetNextPacketSize(out uint packetFrames) != 0) return false;
+            bool any = false;
+            while (packetFrames > 0)
+            {
+                if (capture.GetBuffer(out IntPtr ptr, out uint numFrames, out uint flags, out _, out _) != 0) break;
+                int bytes = (int)numFrames * FrameSize;
+                if (bytes > 0)
+                {
+                    any = true;
+                    if (bytes > _buf.Length) _buf = new byte[bytes];
+                    if ((flags & 0x2) != 0 || ptr == IntPtr.Zero) Array.Clear(_buf, 0, bytes);
+                    else Marshal.Copy(ptr, _buf, 0, bytes);
+                }
+                capture.ReleaseBuffer(numFrames);
+                if (bytes > 0)
+                {
+                    _pipe.Write(_buf, 0, bytes);
+                    _frames += numFrames;
+                }
+                if (capture.GetNextPacketSize(out packetFrames) != 0) break;
+            }
+            return any;
+        }
+
+        public void FillSilence()
+        {
+            long deficit = _clock.ElapsedMilliseconds * 48L - _frames;
+            if (deficit < 480) return;
+            long n = Math.Min(deficit, _silence.Length / FrameSize);
+            _pipe.Write(_silence, 0, (int)n * FrameSize);
+            _frames += n;
+        }
+    }
+
+    private static void RunCaptureLoop(IAudioClient client, uint streamFlags, string pipeName, ManualResetEventSlim ready, CancellationToken ct)
+    {
+        var capture = OpenCapture(client, streamFlags);
         using var server = new NamedPipeServerStream(
-            pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 48000 * 4);
+            pipeName, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 48000 * FrameSize);
         ready.Set();
 
-        try
-        {
-            server.WaitForConnectionAsync(ct).GetAwaiter().GetResult();
-        }
-        catch
-        {
-            return;
-        }
+        try { server.WaitForConnectionAsync(ct).GetAwaiter().GetResult(); }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException) { return; }
 
         Marshal.ThrowExceptionForHR(client.Start());
-        const int frameSize = 4;
-        byte[] copyBuf = new byte[48000 * frameSize];
-        byte[] silenceBuf = new byte[4800 * frameSize];
-        var sw = Stopwatch.StartNew();
-        long totalFrames = 0;
-
+        var writer = new PipeAudioWriter(server);
         try
         {
             while (!ct.IsCancellationRequested && server.IsConnected)
             {
-                if (capture.GetNextPacketSize(out uint packetFrames) != 0) break;
-                bool gotData = false;
-
-                while (packetFrames > 0)
-                {
-                    if (capture.GetBuffer(out IntPtr ptr, out uint numFrames, out uint flags, out _, out _) != 0) break;
-                    int bytes = (int)numFrames * frameSize;
-                    if (bytes > 0)
-                    {
-                        gotData = true;
-                        if (bytes > copyBuf.Length) copyBuf = new byte[bytes];
-                        if ((flags & 0x2) != 0 || ptr == IntPtr.Zero) Array.Clear(copyBuf, 0, bytes);
-                        else Marshal.Copy(ptr, copyBuf, 0, bytes);
-                        server.Write(copyBuf, 0, bytes);
-                        totalFrames += numFrames;
-                    }
-                    capture.ReleaseBuffer(numFrames);
-                    if (capture.GetNextPacketSize(out packetFrames) != 0) break;
-                }
-
-                if (!gotData)
-                {
-                    long expected = sw.ElapsedMilliseconds * 48L;
-                    long deficit = expected - totalFrames;
-                    if (deficit >= 480)
-                    {
-                        long toWrite = Math.Min(deficit, 4800);
-                        int bytes = (int)toWrite * frameSize;
-                        server.Write(silenceBuf, 0, bytes);
-                        totalFrames += toWrite;
-                    }
-                    Thread.Sleep(5);
-                }
+                if (writer.Drain(capture)) continue;
+                writer.FillSilence();
+                Thread.Sleep(5);
             }
         }
-        catch (IOException) { }
-        catch (OperationCanceledException) { }
+        catch (IOException) { /* ffmpeg closed its end */ }
         finally
         {
-            try { client.Stop(); } catch { }
+            try { client.Stop(); } catch (COMException) { }
         }
     }
 

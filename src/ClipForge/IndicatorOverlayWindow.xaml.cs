@@ -45,7 +45,7 @@ public partial class IndicatorOverlayWindow : Window
         if (pausedDrm)
         {
             Dot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(245, 158, 11));
-            Label.Text = "PAUZA";
+            Label.Text = Core.Loc.T("PAUZA", "PAUSED");
         }
         else if (mode == "recording")
         {

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -36,7 +35,6 @@ public static class MediaEngine
 {
     private static readonly object CacheLock = new();
     private static Dictionary<string, VideoMeta> _metaCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _encoderAvail = new(StringComparer.OrdinalIgnoreCase);
 
     static MediaEngine()
     {
@@ -50,30 +48,27 @@ public static class MediaEngine
         return Convert.ToHexString(hash).ToLowerInvariant()[..16];
     }
 
-    public static bool IsNvencAvailable() => IsEncoderAvailable("h264_nvenc");
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<bool>> EncoderChecks = new(StringComparer.OrdinalIgnoreCase);
 
-    public static bool IsEncoderAvailable(string encoderName)
+    /// <summary>Really starts the encoder once, because ffmpeg lists encoders the computer has no hardware for.</summary>
+    public static bool IsEncoderAvailable(string encoderName) =>
+        EncoderChecks.GetOrAdd(encoderName, name => new Lazy<bool>(() => TryEncoder(name))).Value;
+
+    private static bool TryEncoder(string name)
     {
-        if (_encoderAvail.TryGetValue(encoderName, out bool cached)) return cached;
-        bool ok = false;
         try
         {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true
-            };
-            foreach (var a in new[] { "-hide_banner", "-y", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1:r=30", "-c:v", encoderName, "-f", "null", "-" })
-                psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            p.WaitForExit(7000);
-            ok = p.ExitCode == 0;
+            // 640x360: AMD and Intel encoders refuse very small pictures
+            var r = FfmpegRunner.Run(new[] { "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.2:r=30", "-pix_fmt", "nv12", "-c:v", name, "-f", "null", "-" },
+                TimeSpan.FromSeconds(10));
+            Log.Info("kodery", $"{name}: {(r.Ok ? "działa" : "niedostępny")}");
+            return r.Ok;
         }
-        catch { ok = false; }
-        _encoderAvail[encoderName] = ok;
-        return ok;
+        catch (Exception ex)
+        {
+            Log.Warn("kodery", $"Nie udało się sprawdzić {name}", ex);
+            return false;
+        }
     }
 
     public static string? ExtractFramePng(string inputPath, double timeSec, string aspectRatio = "original", double cropX = 0.5, int srcW = 1920, int srcH = 1080)
@@ -84,7 +79,6 @@ public static class MediaEngine
             Directory.CreateDirectory(framesDir);
             string outFile = Path.Combine(framesDir, $"frame_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..4]}.png");
 
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
             var args = new List<string>
             {
                 "-hide_banner", "-loglevel", "error", "-y",
@@ -98,11 +92,7 @@ public static class MediaEngine
                 args.AddRange(new[] { "-vf", $"crop={crop.cw}:{crop.ch}:{crop.cx}:{crop.cy}" });
             }
             args.Add(outFile);
-            foreach (var a in args) psi.ArgumentList.Add(a);
-
-            using var p = Process.Start(psi)!;
-            p.WaitForExit(12_000);
-            return p.ExitCode == 0 && File.Exists(outFile) && new FileInfo(outFile).Length > 512 ? outFile : null;
+            return FfmpegRunner.Run(args, TimeSpan.FromSeconds(12)).Ok && File.Exists(outFile) && new FileInfo(outFile).Length > 512 ? outFile : null;
         }
         catch { return null; }
     }
@@ -117,16 +107,20 @@ public static class MediaEngine
                 if (d != null) _metaCache = new Dictionary<string, VideoMeta>(d, StringComparer.OrdinalIgnoreCase);
             }
         }
-        catch { _metaCache = new(StringComparer.OrdinalIgnoreCase); }
+        catch (Exception ex)
+        {
+            Log.Warn("biblioteka", "Pamięć podręczna danych o klipach jest nieczytelna, tworzę ją od nowa", ex);
+            _metaCache = new(StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     private static void SaveMetaCache()
     {
         try
         {
-            File.WriteAllText(AppPaths.MetaCacheFile, JsonSerializer.Serialize(_metaCache));
+            AtomicFile.WriteAllText(AppPaths.MetaCacheFile, JsonSerializer.Serialize(_metaCache));
         }
-        catch { }
+        catch (Exception ex) { Log.WarnThrottled("biblioteka", "Nie udało się zapisać danych o klipach", ex); }
     }
 
     private static string DefaultTrackLabel(int idx, int total, string path)
@@ -222,22 +216,9 @@ public static class MediaEngine
         string stderr = "";
         try
         {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            psi.ArgumentList.Add("-hide_banner");
-            psi.ArgumentList.Add("-i");
-            psi.ArgumentList.Add(path);
-            using var p = Process.Start(psi)!;
-            stderr = p.StandardError.ReadToEnd();
-            p.WaitForExit(10_000);
+            stderr = FfmpegRunner.Run(new[] { "-hide_banner", "-i", path }, TimeSpan.FromSeconds(15)).StdErr;
         }
-        catch { }
+        catch (Exception ex) { Log.Warn("biblioteka", $"Nie udało się odczytać {Path.GetFileName(path)}", ex); }
 
         double duration = 0;
         var md = Regex.Match(stderr, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)");
@@ -313,12 +294,8 @@ public static class MediaEngine
     {
         try
         {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
-            foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-y", "-ss", seek.ToString("0.00", CultureInfo.InvariantCulture), "-i", input, "-frames:v", "1", "-vf", "scale=480:-2:flags=fast_bilinear", "-q:v", "5", output })
-                psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            p.WaitForExit(12_000);
-            return p.ExitCode == 0 && File.Exists(output) && new FileInfo(output).Length > 512;
+            var args = new[] { "-hide_banner", "-loglevel", "error", "-y", "-ss", seek.ToString("0.00", CultureInfo.InvariantCulture), "-i", input, "-frames:v", "1", "-vf", "scale=480:-2:flags=fast_bilinear", "-q:v", "5", output };
+            return FfmpegRunner.Run(args, TimeSpan.FromSeconds(12)).Ok && File.Exists(output) && new FileInfo(output).Length > 512;
         }
         catch { return false; }
     }
@@ -333,12 +310,12 @@ public static class MediaEngine
             var srcTime = File.GetLastWriteTimeUtc(path);
             if (File.Exists(webmFile) && new FileInfo(webmFile).Length > 512 && File.GetLastWriteTimeUtc(webmFile) >= srcTime)
             {
-                try { File.SetLastAccessTimeUtc(webmFile, DateTime.UtcNow); } catch { }
+                try { File.SetLastAccessTimeUtc(webmFile, DateTime.UtcNow); } catch (Exception ignored) { Log.Ignored(ignored); }
                 return webmFile;
             }
             if (File.Exists(m4aFile) && new FileInfo(m4aFile).Length > 512 && File.GetLastWriteTimeUtc(m4aFile) >= srcTime)
             {
-                try { File.SetLastAccessTimeUtc(m4aFile, DateTime.UtcNow); } catch { }
+                try { File.SetLastAccessTimeUtc(m4aFile, DateTime.UtcNow); } catch (Exception ignored) { Log.Ignored(ignored); }
                 return m4aFile;
             }
         }
@@ -367,95 +344,44 @@ public static class MediaEngine
     {
         try
         {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-vn", "-map", $"0:a:{trackIdx}" };
             if (copy) args.AddRange(new[] { "-c:a", "copy" });
             else args.AddRange(new[] { "-c:a", "aac", "-b:a", "128k" });
             if (!isWebm) args.AddRange(new[] { "-movflags", "+faststart" });
             args.Add(output);
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            p.WaitForExit(20_000);
-            return p.ExitCode == 0 && File.Exists(output) && new FileInfo(output).Length > 512;
+            return FfmpegRunner.Run(args, TimeSpan.FromSeconds(60)).Ok && File.Exists(output) && new FileInfo(output).Length > 512;
         }
         catch { return false; }
     }
 
-    /// <summary>Returns indices of audio tracks that actually contain sound (max_volume >= -65 dB).</summary>
-    public static List<int> DetectActiveAudioTrackIndices(string path, int trackCount)
+    /// <summary>Numbers of the audio tracks that contain any sound (peak above -65 dB). When unsure, a track is kept.</summary>
+    public static List<int> DetectActiveAudioTrackIndices(string path, int trackCount, bool isConcatList = false, List<int>? only = null)
     {
-        if (trackCount <= 1) return trackCount == 1 ? new List<int> { 0 } : new List<int>();
-        var active = new System.Collections.Concurrent.ConcurrentBag<int>();
+        var check = only ?? Enumerable.Range(0, trackCount).ToList();
+        if (check.Count <= 1) return check;
 
-        Parallel.For(0, trackCount, new ParallelOptions { MaxDegreeOfParallelism = 4 }, idx =>
-        {
-            try
-            {
-                var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true
-                };
-                foreach (var a in new[] { "-hide_banner", "-i", path, "-vn", "-map", $"0:a:{idx}", "-af", "volumedetect", "-f", "null", "-" })
-                    psi.ArgumentList.Add(a);
-                using var p = Process.Start(psi)!;
-                string stderr = p.StandardError.ReadToEnd();
-                p.WaitForExit(15_000);
+        // All tracks in one pass; ffmpeg numbers the filters in the order they are listed
+        var args = new List<string> { "-hide_banner", "-err_detect", "ignore_err" };
+        if (isConcatList) args.AddRange(new[] { "-f", "concat", "-safe", "0" });
+        args.AddRange(new[] { "-i", path, "-filter_complex", string.Join(";", check.Select((t, k) => $"[0:a:{t}]volumedetect[o{k}]")) });
+        for (int k = 0; k < check.Count; k++) args.AddRange(new[] { "-map", $"[o{k}]" });
+        args.AddRange(new[] { "-f", "null", "-" });
 
-                var m = Regex.Match(stderr, @"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB");
-                if (!m.Success)
-                {
-                    active.Add(idx); // fail-safe: keep track if detection inconclusive
-                }
-                else if (double.TryParse(m.Groups[1].Value, CultureInfo.InvariantCulture, out double maxDb) && maxDb > -65.0)
-                {
-                    active.Add(idx);
-                }
-            }
-            catch { active.Add(idx); }
-        });
+        FfmpegResult r;
+        try { r = FfmpegRunner.Run(args, TimeSpan.FromSeconds(90)); }
+        catch (Exception ex) { Log.Warn("dźwięk", "Nie udało się sprawdzić głośności ścieżek", ex); return check; }
+        if (!r.Ok) return check;
 
-        var list = active.OrderBy(i => i).ToList();
-        if (list.Count == 0 && trackCount > 0) list.Add(0); // always keep at least 1 audio track
-        return list;
+        var active = PickLoudTracks(r.StdErr, check);
+        return active.Count > 0 ? active : check.Take(1).ToList();
     }
 
-    /// <summary>Instant -c copy remux that strips 100% silent audio tracks from a freshly saved MKV clip.</summary>
-    public static int StripSilentAudioTracksInPlace(string path)
+    internal static List<int> PickLoudTracks(string stderr, List<int> tracks)
     {
-        if (!File.Exists(path)) return 0;
-        var meta = ProbeVideo(path, saveImmediately: false);
-        if (meta == null || meta.audio_tracks.Count <= 1) return 0;
-
-        var active = DetectActiveAudioTrackIndices(path, meta.audio_tracks.Count);
-        int stripped = meta.audio_tracks.Count - active.Count;
-        if (stripped <= 0) return 0;
-
-        string tmp = path + ".pruned.mkv";
-        try
-        {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe) { UseShellExecute = false, CreateNoWindow = true };
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:v:0" };
-            foreach (int i in active) args.AddRange(new[] { "-map", $"0:a:{i}" });
-            args.AddRange(new[] { "-c", "copy", "-map_metadata", "0", tmp });
-            foreach (var a in args) psi.ArgumentList.Add(a);
-
-            using var p = Process.Start(psi)!;
-            p.WaitForExit(20_000);
-            if (p.ExitCode == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 4096)
-            {
-                File.Move(tmp, path, overwrite: true);
-                return stripped;
-            }
-        }
-        catch { }
-        finally
-        {
-            if (File.Exists(tmp)) try { File.Delete(tmp); } catch { }
-        }
-        return 0;
+        var peaks = new Dictionary<int, double>();
+        foreach (Match m in Regex.Matches(stderr, @"Parsed_volumedetect_(\d+) @ [^\]]+\]\s*max_volume:\s*(-?[\d.]+|-?inf)\s*dB"))
+            peaks[int.Parse(m.Groups[1].Value)] = double.TryParse(m.Groups[2].Value, CultureInfo.InvariantCulture, out double v) ? v : -200;
+        return tracks.Where((_, k) => !peaks.TryGetValue(k, out double db) || db > -65.0).ToList();
     }
 
     /// <summary>LRU cache cap for temporary extracted audio tracks & frame PNGs so cache never bloats disk.</summary>
@@ -481,11 +407,11 @@ public static class MediaEngine
                 acc += fi.Length;
                 if (acc > maxBytes)
                 {
-                    try { fi.Delete(); } catch { }
+                    try { fi.Delete(); } catch (Exception ignored) { Log.Ignored(ignored); }
                 }
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
     }
 
     private static (long Bytes, int Files) DirStats(string dir)
@@ -496,10 +422,10 @@ public static class MediaEngine
         {
             foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
-                try { bytes += new FileInfo(f).Length; count++; } catch { }
+                try { bytes += new FileInfo(f).Length; count++; } catch (Exception ignored) { Log.Ignored(ignored); }
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
         return (bytes, count);
     }
 
@@ -545,7 +471,7 @@ public static class MediaEngine
             if (!Directory.Exists(d)) continue;
             foreach (var f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
             {
-                try { freed += new FileInfo(f).Length; File.Delete(f); } catch { }
+                try { freed += new FileInfo(f).Length; File.Delete(f); } catch (Exception ignored) { Log.Ignored(ignored); }
             }
         }
         if (recorderIdle)
@@ -566,25 +492,14 @@ public static class MediaEngine
                 if (cached != null && cached.Length == bars) return cached;
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
 
         double[] peaks = new double[bars];
         try
         {
-            var psi = new ProcessStartInfo(AppPaths.FfmpegExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = false
-            };
-            foreach (var a in new[] { "-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-map", $"0:a:{trackIdx}", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1" })
-                psi.ArgumentList.Add(a);
-
-            using var p = Process.Start(psi)!;
             using var ms = new MemoryStream();
-            p.StandardOutput.BaseStream.CopyTo(ms);
-            p.WaitForExit(15_000);
+            FfmpegRunner.Run(new[] { "-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-map", $"0:a:{trackIdx}", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1" },
+                TimeSpan.FromMinutes(2), binaryOut: ms);
 
             byte[] raw = ms.ToArray();
             int sampleCount = raw.Length / 2;
@@ -613,9 +528,9 @@ public static class MediaEngine
                     peaks[b] = Math.Round(Math.Min(1.0, peaks[b] * boost), 3);
             }
 
-            File.WriteAllText(cacheFile, JsonSerializer.Serialize(peaks));
+            AtomicFile.WriteAllText(cacheFile, JsonSerializer.Serialize(peaks));
         }
-        catch { }
+        catch (Exception ex) { Log.Warn("dźwięk", "Nie udało się policzyć fali dźwięku", ex); }
         return peaks;
     }
 }

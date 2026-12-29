@@ -99,6 +99,13 @@ public sealed class ClipScanner : IDisposable
                         ScheduleRescan();
                 };
                 w.Created += onEv;
+                // A file still being written keeps postponing the scan until it is quiet
+                w.Changed += onEv;
+                w.Error += (_, e) =>
+                {
+                    Log.Warn("biblioteka", $"Zgubione zmiany w {folder}, skanuję ponownie", e.GetException());
+                    ScheduleRescan();
+                };
                 w.Deleted += onEv;
                 w.Renamed += (_, e) =>
                 {
@@ -107,13 +114,13 @@ public sealed class ClipScanner : IDisposable
                 };
                 _watchers.Add(w);
             }
-            catch { }
+            catch (Exception ex) { Log.Warn("biblioteka", $"Nie mogę obserwować folderu {folder}", ex); }
         }
     }
 
     public void StopWatching()
     {
-        foreach (var w in _watchers) { try { w.Dispose(); } catch { } }
+        foreach (var w in _watchers) { try { w.Dispose(); } catch (Exception ignored) { Log.Ignored(ignored); } }
         _watchers.Clear();
     }
 
@@ -121,15 +128,26 @@ public sealed class ClipScanner : IDisposable
     {
         lock (_lock)
         {
-            _debounce?.Dispose();
-            _debounce = new System.Threading.Timer(_ => RescanAndNotify(), null, 1600, Timeout.Infinite);
+            _debounce ??= new System.Threading.Timer(_ =>
+            {
+                try { RescanAndNotify(); }
+                catch (Exception ex) { Log.Error("biblioteka", "Skanowanie biblioteki nie powiodło się", ex); }
+            });
+            // Wait for a quiet moment, but never longer than 15 s in total when something writes all the time
+            long now = Environment.TickCount64;
+            if (_firstRequestAt == 0) _firstRequestAt = now;
+            _debounce.Change(now - _firstRequestAt > 15_000 ? 0 : 1600, Timeout.Infinite);
         }
     }
 
     private void RescanAndNotify()
     {
         HashSet<string> prev;
-        lock (_lock) prev = new HashSet<string>(_clips.Keys, StringComparer.OrdinalIgnoreCase);
+        lock (_lock)
+        {
+            _firstRequestAt = 0;
+            prev = new HashSet<string>(_clips.Keys, StringComparer.OrdinalIgnoreCase);
+        }
 
         Scan();
 
@@ -137,17 +155,34 @@ public sealed class ClipScanner : IDisposable
         {
             List<ClipInfo> added;
             lock (_lock)
-                added = _clips.Values.Where(c => !prev.Contains(c.id)).OrderByDescending(c => c.mtime).ToList();
+                added = _clips.Values.Where(c => !prev.Contains(c.id) && !_silentIds.Remove(c.id)).OrderByDescending(c => c.mtime).ToList();
 
             foreach (var c in added.Take(2))
             {
-                try { _onNewClip(c); } catch { }
+                try { _onNewClip(c); }
+                catch (Exception ex) { Log.Error("biblioteka", "Błąd powiadomienia o nowym klipie", ex); }
             }
         }
-        try { _onUpdated(); } catch { }
+        try { _onUpdated(); }
+                    catch (Exception ex) { Log.Warn("biblioteka", "Błąd odświeżania widoku biblioteki", ex); }
     }
 
+    /// <summary>Files made by the app itself (trimmed, optimized, merged) should not pop up as freshly captured clips.</summary>
+    public void SkipNotificationFor(string path)
+    {
+        lock (_lock) _silentIds.Add(MediaEngine.ClipIdForPath(path));
+    }
+
+    private readonly object _scanLock = new();
+    private readonly HashSet<string> _silentIds = new(StringComparer.OrdinalIgnoreCase);
+    private long _firstRequestAt;
+
     public object Scan()
+    {
+        lock (_scanLock) return ScanCore();
+    }
+
+    private object ScanCore()
     {
         var cfg = ConfigStore.Load();
         var watchRoots = cfg.WatchFolders.Where(Directory.Exists).Select(Path.GetFullPath).ToList();
@@ -170,7 +205,7 @@ public sealed class ClipScanner : IDisposable
         Parallel.ForEach(topFiles, new ParallelOptions { MaxDegreeOfParallelism = 8 }, fi =>
         {
             var m = MediaEngine.ProbeVideo(fi.FullName, saveImmediately: false);
-            if (m != null) probed[fi.FullName] = m;
+            if (m != null && !(IsStillWritten(fi) && m.duration <= 0)) probed[fi.FullName] = m;
         });
         MediaEngine.FlushMetaCache();
 
@@ -260,7 +295,8 @@ public sealed class ClipScanner : IDisposable
         // Background-resolve uninstalled Steam games (e.g. Garry's Mod, Witcher 3, Schedule I)
         // to their Steam AppID -> immediately pulls local librarycache covers and refreshes UI!
         var unmatchedGames = newGames.Values
-            .Where(g => string.IsNullOrEmpty(g.steam_appid) || !g.steam_appid.All(char.IsDigit))
+            .Where(g => cfg.OnlineGameLookup && (string.IsNullOrEmpty(g.steam_appid) || !g.steam_appid.All(char.IsDigit)))
+            .Where(g => MayLookUpOnline(g.name, newClips.Values.Where(c => c.game_id == g.id).Select(c => c.source).Distinct(), cfg.KnownGames))
             .Select(g => (g.id, g.name))
             .ToList();
 
@@ -291,13 +327,42 @@ public sealed class ClipScanner : IDisposable
                 });
                 if (anyResolved != 0)
                 {
-                    try { _onUpdated(); } catch { }
+                    try { _onUpdated(); }
+                    catch (Exception ex) { Log.Warn("biblioteka", "Błąd odświeżania widoku biblioteki", ex); }
                 }
             });
         }
 
         return Snapshot();
     }
+
+    /// <summary>Another program still holds the file open for writing, so its length and sound are not final.</summary>
+    private static bool IsStillWritten(FileInfo fi)
+    {
+        if (DateTime.UtcNow - fi.LastWriteTimeUtc > TimeSpan.FromMinutes(2)) return false;
+        try
+        {
+            using var _ = new FileStream(fi.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return false;
+        }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Names that may be looked up in the Steam store: only real games, never folder or window names.</summary>
+    internal static bool MayLookUpOnline(string gameName, IEnumerable<string> sources, IReadOnlyList<KnownGame> known)
+    {
+        var mine = known.Where(k => string.Equals(k.Name, gameName, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (mine.Any(k => k.Ignored)) return false;
+        if (LooksLikeDocument(gameName)) return false;
+        if (mine.Count > 0) return true;
+        // These programs name their files after the game they recognised
+        return sources.Any(s => s is "SteelSeries" or "Medal" or "ShadowPlay" or "Steam");
+    }
+
+    private static bool LooksLikeDocument(string name) =>
+        name.Length > 60 || name.Contains('@') || name.Contains("://", StringComparison.Ordinal) || name.Contains(" — ", StringComparison.Ordinal) ||
+        name.Contains(" - ", StringComparison.Ordinal) || Regex.IsMatch(name, @"\.(pdf|docx?|xlsx?|pptx?|txt|html?|png|jpe?g|zip|exe|cs|js|py)\b", RegexOptions.IgnoreCase);
 
     private static void CollectVideos(string dir, string exportDirFull, HashSet<string> seen, List<FileInfo> found)
     {
@@ -318,7 +383,7 @@ public sealed class ClipScanner : IDisposable
                     var fi = new FileInfo(full);
                     if (fi.Length > 16384) found.Add(fi);
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
             }
             foreach (var sub in Directory.EnumerateDirectories(dir))
             {
@@ -328,7 +393,7 @@ public sealed class ClipScanner : IDisposable
                 CollectVideos(sub, exportDirFull, seen, found);
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.WarnThrottled("biblioteka", $"Pomijam folder {dir}", ex); }
     }
 
     private (string Name, CatalogGame? Game) InferGame(string fullPath, List<string> watchRoots)
@@ -463,6 +528,11 @@ public sealed class ClipScanner : IDisposable
         return Convert.ToHexString(hash).ToLowerInvariant()[..12];
     }
 
+    /// <summary>The newest clip in the library.</summary>
+    public ClipInfo? GetNewestClip() { lock (_lock) return _clips.Values.MaxBy(c => c.mtime); }
+
+    public bool ContainsPath(string fullPath) => GetClip(MediaEngine.ClipIdForPath(fullPath)) != null;
+
     public ClipInfo? GetClip(string id) { lock (_lock) return _clips.TryGetValue(id, out var c) ? c : null; }
     public GameGroup? GetGame(string id) { lock (_lock) return _games.TryGetValue(id, out var g) ? g : null; }
 
@@ -508,7 +578,7 @@ public sealed class ClipScanner : IDisposable
         // Include watched clips (preferring recordingsDir if it has clips, otherwise all clips in library)
         string recNorm = !string.IsNullOrWhiteSpace(recordingsDir) ? Path.GetFullPath(recordingsDir) : "";
         var scoped = allClips.Where(c => !string.IsNullOrEmpty(recNorm) &&
-            Path.GetFullPath(c.path).StartsWith(recNorm, StringComparison.OrdinalIgnoreCase)).ToList();
+            Path.GetFullPath(c.path).StartsWith(recNorm.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
         if (scoped.Count == 0) scoped = allClips;
 
         totalBytes = scoped.Sum(c => c.size);

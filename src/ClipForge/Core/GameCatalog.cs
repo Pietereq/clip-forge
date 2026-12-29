@@ -10,6 +10,8 @@ public sealed class CatalogGame
     public string AppId { get; set; } = "";
     public string Name { get; set; } = "";
     public string InstallDir { get; set; } = "";
+    /// <summary>Full folder of the installed game, empty when unknown.</summary>
+    public string InstallPath { get; set; } = "";
     public string Platform { get; set; } = "Steam";
     public string? CoverPortrait { get; set; }
     public string? CoverHeader { get; set; }
@@ -115,7 +117,8 @@ public sealed class GameCatalog
     {
         lock (_mapLock)
         {
-            try { File.WriteAllText(AppIdMapCacheFile, JsonSerializer.Serialize(_cachedAppIdMap)); } catch { }
+            try { AtomicFile.WriteAllText(AppIdMapCacheFile, JsonSerializer.Serialize(_cachedAppIdMap)); }
+            catch (Exception ex) { Log.Warn("gry", "Nie udało się zapisać listy gier Steam", ex); }
         }
     }
 
@@ -129,7 +132,7 @@ public sealed class GameCatalog
             if (key?.GetValue("SteamPath") is string p && Directory.Exists(p))
                 return p;
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
 
         foreach (var c in new[] { @"C:\Program Files (x86)\Steam", @"C:\Program Files\Steam", @"D:\Steam", @"E:\Steam" })
             if (Directory.Exists(Path.Combine(c, "steamapps"))) return c;
@@ -151,7 +154,7 @@ public sealed class GameCatalog
                     libs.Add(p);
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
         return libs;
     }
 
@@ -260,7 +263,7 @@ public sealed class GameCatalog
                     }
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         if (header == null && bestHeaderFile != null)
@@ -360,13 +363,14 @@ public sealed class GameCatalog
                             AppId = appid,
                             Name = name,
                             InstallDir = mInst.Success ? mInst.Groups[1].Value : "",
+                            InstallPath = mInst.Success ? Path.Combine(sa, "common", mInst.Groups[1].Value) : "",
                             Platform = "Steam",
                             CoverPortrait = p,
                             CoverHeader = h,
                             CoverHero = hr
                         });
                     }
-                    catch { }
+                    catch (Exception ignored) { Log.Ignored(ignored); }
                 }
             }
         }
@@ -390,10 +394,11 @@ public sealed class GameCatalog
                         AppId = "epic:" + app,
                         Name = name,
                         InstallDir = string.IsNullOrEmpty(loc) ? "" : Path.GetFileName(loc),
+                        InstallPath = loc,
                         Platform = "Epic"
                     });
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
             }
         }
 
@@ -428,7 +433,7 @@ public sealed class GameCatalog
                     }
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         // 4. Register uninstalled KnownSteamIds present in local librarycache (100% offline!)
@@ -525,7 +530,7 @@ public sealed class GameCatalog
         int bestScore = -1;
 
         using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.1");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"ClipForge/{UpdateService.CurrentVersion}");
 
         foreach (var q in queries)
         {
@@ -575,7 +580,7 @@ public sealed class GameCatalog
                 // Stop early only when we have a strong name match + local cache hit
                 if (bestAppId != null && bestScore >= 120) break;
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
 
         // Reject weak/unrelated matches (avoid false positives for non-Steam apps)
@@ -647,6 +652,40 @@ public sealed class GameCatalog
         return null;
     }
 
+    // Steam also sells tools; these are not games even though they live in the games folder
+    private static readonly HashSet<string> SteamTools = new() { "431960", "365670", "1905180", "250820", "993090", "228980", "1070560", "1391110" };
+
+    /// <summary>The installed game that a program belongs to, judged by its folder.</summary>
+    public CatalogGame? MatchByPath(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return null;
+        lock (_catLock)
+        {
+            foreach (var g in _byAppId.Values)
+            {
+                if (g.InstallPath.Length < 4 || SteamTools.Contains(g.AppId)) continue;
+                string root = g.InstallPath.Replace('/', '\\').TrimEnd('\\') + "\\";
+                if (exePath.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return g;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Same name after ignoring case and punctuation; no guessing from similar words.</summary>
+    public CatalogGame? MatchExact(string? rawName)
+    {
+        string comp = Compact(rawName ?? "");
+        if (comp.Length < 2) return null;
+        lock (_catLock)
+        {
+            if (Aliases.TryGetValue(comp, out var alias) && _byCompact.TryGetValue(alias, out var ga)) return ga;
+            return _byCompact.TryGetValue(comp, out var g) ? g : null;
+        }
+    }
+
+    /// <summary>Adds an entry directly; used by tests.</summary>
+    internal void RegisterForTest(CatalogGame g) => Register(g);
+
     public CatalogGame? MatchGame(string rawName)
     {
         if (string.IsNullOrWhiteSpace(rawName)) return null;
@@ -692,7 +731,7 @@ public sealed class GameCatalog
         };
 
         using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.1");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"ClipForge/{UpdateService.CurrentVersion}");
 
         foreach (var url in urls)
         {
@@ -708,7 +747,7 @@ public sealed class GameCatalog
                     return cached;
                 }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
         }
         return null;
     }

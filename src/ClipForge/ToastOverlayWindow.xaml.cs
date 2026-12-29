@@ -21,6 +21,8 @@ public partial class ToastOverlayWindow : Window
         _onClicked = onClicked;
         InitializeComponent();
 
+        EyebrowText.Text = Core.Loc.T("ZAPISANO KLIP", "CLIP SAVED");
+        HintLabel.Text = Core.Loc.T("Kliknij, aby otworzyć w edytorze", "Click to open in the editor");
         GameNameText.Text = string.IsNullOrWhiteSpace(gameName) ? "" : $"  •  {gameName}";
         ClipTitleText.Text = clipTitle;
 
@@ -39,7 +41,7 @@ public partial class ToastOverlayWindow : Window
             EyebrowText.Foreground = brush;
             ProgressFill.Background = brush;
         }
-        catch { }
+        catch (Exception ignored) { Core.Log.Ignored(ignored); }
 
         if (!string.IsNullOrEmpty(thumbPath) && File.Exists(thumbPath))
         {
@@ -53,7 +55,7 @@ public partial class ToastOverlayWindow : Window
                 ThumbImage.Source = bi;
                 ThumbWrap.Visibility = Visibility.Visible;
             }
-            catch { }
+            catch (Exception ignored) { Core.Log.Ignored(ignored); }
         }
 
         // Position top-right of primary work area
@@ -90,7 +92,7 @@ public partial class ToastOverlayWindow : Window
 
         var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
         var fade = new DoubleAnimation(Opacity, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeIn };
-        fade.Completed += (_, _) => { try { Close(); } catch { } };
+        fade.Completed += (_, _) => { try { Close(); } catch (Exception ignored) { Core.Log.Ignored(ignored); } };
         BeginAnimation(OpacityProperty, fade);
         CardTranslate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, 32, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeIn });
     }
@@ -99,7 +101,7 @@ public partial class ToastOverlayWindow : Window
     {
         _closing = true;
         _dismissTimer.Stop();
-        try { Close(); } catch { }
+        try { Close(); } catch (Exception ignored) { Core.Log.Ignored(ignored); }
     }
 
     private void Card_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)

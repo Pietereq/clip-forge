@@ -10,7 +10,7 @@ public static class ShareService
 
     static ShareService()
     {
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("ClipForge/2.4");
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd($"ClipForge/{UpdateService.CurrentVersion}");
     }
 
     /// <summary>Uploads a video/audio file (up to 200 MB, no account needed) to Catbox.moe and returns the direct embeddable URL.</summary>

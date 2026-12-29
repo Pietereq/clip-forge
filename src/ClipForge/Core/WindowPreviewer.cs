@@ -125,14 +125,14 @@ public static class WindowPreviewer
                         g.CopyFromScreen(b.X, b.Y, 0, 0, b.Size, CopyPixelOperation.SourceCopy);
                     preview = BitmapToJpegDataUrl(bmp, 480, 270, 74L);
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
             }
 
             list.Add(new MonitorPreviewItem
             {
                 index = i,
                 device = s.DeviceName,
-                name = $"Ekran {i + 1}{(s.Primary ? " (Główny)" : "")}",
+                name = $"{Loc.T("Ekran", "Screen")} {i + 1}{(s.Primary ? Loc.T(" (Główny)", " (Main)") : "")}",
                 width = b.Width,
                 height = b.Height,
                 x = b.X,
@@ -184,9 +184,9 @@ public static class WindowPreviewer
             {
                 using var proc = Process.GetProcessById((int)pid);
                 procName = proc.ProcessName + ".exe";
-                try { exePath = proc.MainModule?.FileName; } catch { }
+                try { exePath = proc.MainModule?.FileName; } catch (Exception ignored) { Log.Ignored(ignored); }
             }
-            catch { }
+            catch (Exception ignored) { Log.Ignored(ignored); }
 
             string preview = "";
             if (withThumbnails)
@@ -208,7 +208,7 @@ public static class WindowPreviewer
                     }
                     preview = BitmapToJpegDataUrl(bmp, 480, 270, 72L);
                 }
-                catch { }
+                catch (Exception ignored) { Log.Ignored(ignored); }
             }
 
             list.Add(new WindowPreviewItem

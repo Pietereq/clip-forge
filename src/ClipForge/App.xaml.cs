@@ -8,109 +8,142 @@ namespace ClipForge;
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
-    private LocalServer? _server;
+    private EventWaitHandle? _showSignal;
+    private AppBridge? _bridge;
     private GlobalHotkeyManager? _hotkey;
     private MainWindow? _mainWindow;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private ToastOverlayWindow? _activeToast;
     private IndicatorOverlayWindow? _indicatorWindow;
 
+    public bool IsExiting { get; private set; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        bool launchedMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
 
-        _singleInstanceMutex = new Mutex(true, "ClipForge_SingleInstance_Mutex_v2", out bool isNew);
+        _singleInstanceMutex = new Mutex(true, AppPaths.InstanceName, out bool isNew);
+        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, AppPaths.InstanceName + "_Show");
         if (!isNew)
         {
+            // Already running, maybe hidden in the tray: ask that copy to show its window
+            if (!launchedMinimized)
+            {
+                AllowSetForegroundWindow(-1);
+                _showSignal.Set();
+            }
             Shutdown();
             return;
         }
 
-        bool launchedMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
-
-        _server = new LocalServer();
-        _server.OnShowNativeToast = (clipId, gameName, thumbPath, title, accentHex) =>
+        DispatcherUnhandledException += (_, a) =>
         {
-            Dispatcher.Invoke(() => ShowClipToast(clipId, gameName, thumbPath, title, accentHex));
+            Log.Error("program", "Nieobsłużony błąd", a.Exception);
+            a.Handled = true;
         };
-        _server.OnRecorderStateChanged = st =>
+        AppDomain.CurrentDomain.UnhandledException += (_, a) => Log.Error("program", "Program został przerwany błędem", a.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, a) => { Log.Error("program", "Błąd zadania w tle", a.Exception); a.SetObserved(); };
+        Log.Info("program", $"Start Clip Forge {UpdateService.CurrentVersion}");
+
+        var cfg = ConfigStore.Load();
+        Loc.English = cfg.UiLanguage == "en";
+
+        // Events never wait for the window thread (BeginInvoke): it may itself be waiting for the recorder
+        _bridge = new AppBridge
         {
-            Dispatcher.Invoke(() => UpdateIndicatorOverlay(st));
+            OnShowNativeToast = (clipId, gameName, thumbPath, title, accentHex) =>
+                Dispatcher.BeginInvoke(() => ShowClipToast(clipId, gameName, thumbPath, title, accentHex)),
+            OnRecorderStateChanged = st => Dispatcher.BeginInvoke(() => UpdateIndicatorOverlay(st)),
+            OnHotkeysChanged = ApplyAllHotkeys,
+            OnLanguageChanged = lang => Dispatcher.BeginInvoke(() =>
+            {
+                Loc.English = lang == "en";
+                if (_trayIcon != null) _trayIcon.ContextMenuStrip = BuildTrayMenu();
+            })
         };
 
         _hotkey = new GlobalHotkeyManager();
-        _server.OnHotkeysChanged = rec => ApplyAllHotkeys(rec);
-
-        var cfg = ConfigStore.Load();
         ApplyAllHotkeys(cfg.Recorder);
-        _server.Start();
-
         SetupTrayIcon();
+        _mainWindow = new MainWindow(_bridge);
+        _bridge.Start();
 
-        _mainWindow = new MainWindow(_server);
-        if (!launchedMinimized)
+        var signal = _showSignal;
+        new Thread(() =>
         {
-            _mainWindow.Show();
-        }
-        else if (cfg.StartMinimizedReplay)
+            while (true)
+            {
+                try { signal.WaitOne(); }
+                catch (ObjectDisposedException) { return; }
+                if (IsExiting) return;
+                Dispatcher.BeginInvoke(() => BringMainWindowToFront());
+            }
+        }) { IsBackground = true, Name = "ShowSignal" }.Start();
+
+        if (!launchedMinimized) _mainWindow.Show();
+        else if (cfg.StartMinimizedReplay && !cfg.Recorder.AutoRecordGamesOnly)
         {
-            // Silently start Instant Replay buffer in background when launched at Windows startup
+            // Started together with Windows: the buffer begins quietly in the background
             Task.Run(async () =>
             {
                 await Task.Delay(1800);
-                try
-                {
-                    if (!cfg.Recorder.AutoRecordGamesOnly)
-                        _server.Recorder.Start("replay", cfg.Recorder);
-                }
-                catch { }
+                StartReplay();
             });
         }
     }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        ExitApp(ask: false);
+    }
+
+    private void StartReplay()
+    {
+        try { _bridge?.Recorder.Start("replay", ConfigStore.Load().Recorder); }
+        catch (Exception ex)
+        {
+            Log.Error("nagrywanie", "Bufor Replay nie wystartował", ex);
+            Win32Helpers.PlayErrorAlertSound();
+            Notify(Loc.T("Bufor Replay nie wystartował", "The Replay buffer did not start"), ex.Message);
+        }
+    }
+
+    private void Notify(string title, string text) =>
+        Dispatcher.BeginInvoke(() => _trayIcon?.ShowBalloonTip(5000, title, string.IsNullOrWhiteSpace(text) ? " " : text, System.Windows.Forms.ToolTipIcon.Warning));
 
     private void ApplyAllHotkeys(RecorderConfig rec)
     {
         if (_hotkey == null) return;
         var list = new List<(string Spec, Action Handler)>();
-
-        if (!string.IsNullOrWhiteSpace(rec.Hotkey))
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string spec, Action handler)
         {
-            list.Add((rec.Hotkey, () =>
-            {
-                if (_server != null && _server.Recorder.IsReplayActive)
-                {
-                    try { _server.Recorder.SaveReplayClip(); } catch { }
-                }
-            }));
+            if (!string.IsNullOrWhiteSpace(spec) && used.Add(spec)) list.Add((spec, handler));
         }
 
-        if (!string.IsNullOrWhiteSpace(rec.SecondaryHotkey) &&
-            !rec.SecondaryHotkey.Equals(rec.Hotkey, StringComparison.OrdinalIgnoreCase))
-        {
-            int sec2 = Math.Clamp(rec.SecondaryBufferSeconds, 10, 1800);
-            list.Add((rec.SecondaryHotkey, () =>
-            {
-                if (_server != null && _server.Recorder.IsReplayActive)
-                {
-                    try { _server.Recorder.SaveReplayClip(sec2); } catch { }
-                }
-            }));
-        }
-
-        if (!string.IsNullOrWhiteSpace(rec.MarkerHotkey) &&
-            !rec.MarkerHotkey.Equals(rec.Hotkey, StringComparison.OrdinalIgnoreCase) &&
-            !rec.MarkerHotkey.Equals(rec.SecondaryHotkey, StringComparison.OrdinalIgnoreCase))
-        {
-            list.Add((rec.MarkerHotkey, () =>
-            {
-                if (_server != null && _server.Recorder.IsActive)
-                {
-                    try { _server.Recorder.AddMarker(); } catch { }
-                }
-            }));
-        }
-
+        int shortSeconds = Math.Clamp(rec.SecondaryBufferSeconds, 10, 7200);
+        Add(rec.Hotkey, () => SaveReplay(null));
+        Add(rec.SecondaryHotkey, () => SaveReplay(shortSeconds));
+        Add(rec.MarkerHotkey, () => { if (_bridge?.Recorder.IsActive == true) _bridge.Recorder.AddMarker(); });
         _hotkey.StartBindings(list);
+    }
+
+    private void SaveReplay(int? seconds)
+    {
+        if (_bridge == null) return;
+        if (!_bridge.Recorder.IsReplayActive)
+        {
+            Win32Helpers.PlayErrorAlertSound();
+            Notify(Loc.T("Nie zapisano klipu", "Clip not saved"), Loc.T("Bufor Replay jest wyłączony", "The Replay buffer is off"));
+            return;
+        }
+        string? error = _bridge.SaveReplay(seconds, out _, out _);
+        if (error != null) Notify(Loc.T("Nie zapisano klipu", "Clip not saved"), error);
     }
 
     private void UpdateIndicatorOverlay(object st)
@@ -132,44 +165,44 @@ public partial class App : System.Windows.Application
             _indicatorWindow ??= new IndicatorOverlayWindow();
             _indicatorWindow.UpdateState(mode, pausedDrm, enabled);
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
+    }
+
+    private System.Windows.Forms.ContextMenuStrip BuildTrayMenu()
+    {
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add(Loc.T("Otwórz Clip Forge", "Open Clip Forge"), null, (_, _) => BringMainWindowToFront());
+        menu.Items.Add(Loc.T("Włącz / Zatrzymaj bufor Replay", "Start / Stop Replay buffer"), null, (_, _) => Task.Run(() =>
+        {
+            if (_bridge == null) return;
+            if (_bridge.Recorder.IsReplayActive) _bridge.Recorder.Stop();
+            else StartReplay();
+        }));
+        menu.Items.Add(Loc.T("Zapisz klip z bufora Replay", "Save clip from Replay buffer"), null, (_, _) => Task.Run(() => SaveReplay(null)));
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add(Loc.T("Zakończ Clip Forge", "Quit Clip Forge"), null, (_, _) => ExitApp());
+        return menu;
     }
 
     private void SetupTrayIcon()
     {
-        var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("Otwórz Clip Forge", null, (_, _) => BringMainWindowToFront());
-        menu.Items.Add("Włącz / Zatrzymaj bufor Replay", null, (_, _) =>
-        {
-            if (_server == null) return;
-            Task.Run(() =>
-            {
-                try
-                {
-                    if (_server.Recorder.IsReplayActive) _server.Recorder.Stop();
-                    else _server.Recorder.Start("replay", ConfigStore.Load().Recorder);
-                }
-                catch { }
-            });
-        });
-        menu.Items.Add("Zapisz klip z bufora Replay", null, (_, _) =>
-        {
-            if (_server != null && _server.Recorder.IsReplayActive)
-            {
-                try { _server.Recorder.SaveReplayClip(); } catch { }
-            }
-        });
-        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("Zakończ Clip Forge", null, (_, _) => ExitApp());
-
         _trayIcon = new System.Windows.Forms.NotifyIcon
         {
             Text = "Clip Forge",
             Icon = CreateAppIcon(),
             Visible = true,
-            ContextMenuStrip = menu
+            ContextMenuStrip = BuildTrayMenu()
         };
         _trayIcon.DoubleClick += (_, _) => BringMainWindowToFront();
+    }
+
+    public void ShowTrayHintOnce()
+    {
+        if (ConfigStore.Load().TrayHintShown) return;
+        ConfigStore.Update(c => c.TrayHintShown = true);
+        _trayIcon?.ShowBalloonTip(6000, Loc.T("Clip Forge działa dalej", "Clip Forge is still running"),
+            Loc.T("Ikona jest obok zegara. Aby wyłączyć program, kliknij ją prawym przyciskiem i wybierz „Zakończ”.",
+                  "Its icon is next to the clock. To quit, right-click it and choose “Quit”."), System.Windows.Forms.ToolTipIcon.Info);
     }
 
     public void BringMainWindowToFront(string? openClipId = null)
@@ -185,14 +218,13 @@ public partial class App : System.Windows.Application
             _mainWindow.Topmost = false;
             _mainWindow.Focus();
 
-            if (!string.IsNullOrEmpty(openClipId))
-                _server?.Broadcast(new { type = "open_clip", clip_id = openClipId });
+            if (!string.IsNullOrEmpty(openClipId)) _mainWindow.OpenClip(openClipId);
         });
     }
 
     private void ShowClipToast(string clipId, string gameName, string? thumbPath, string title, string accentHex)
     {
-        try { _activeToast?.DismissImmediate(); } catch { }
+        try { _activeToast?.DismissImmediate(); } catch (Exception ignored) { Log.Ignored(ignored); }
         _activeToast = new ToastOverlayWindow(
             clipId: clipId,
             gameName: gameName,
@@ -204,14 +236,26 @@ public partial class App : System.Windows.Application
         _activeToast.ShowAnimated();
     }
 
-    public void ExitApp()
+    public void ExitApp(bool ask = true)
     {
-        try { _activeToast?.DismissImmediate(); } catch { }
-        try { _indicatorWindow?.Close(); } catch { }
+        if (IsExiting) return;
+        if (ask && _bridge?.Jobs.HasActive == true)
+        {
+            var answer = System.Windows.MessageBox.Show(
+                Loc.T("Trwa eksport. Zakończyć program i go przerwać?", "An export is running. Quit and cancel it?"),
+                "Clip Forge", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+        IsExiting = true;
+        _mainWindow?.Hide();
+        _activeToast?.DismissImmediate();
+        _indicatorWindow?.Close();
         if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
         _hotkey?.Dispose();
-        _server?.Dispose();
+        _bridge?.Dispose();
+        _showSignal?.Set(); // lets the waiting thread end
         _singleInstanceMutex?.Dispose();
+        Log.Info("program", "Zamknięto");
         Shutdown();
     }
 
@@ -222,7 +266,7 @@ public partial class App : System.Windows.Application
             using var stream = typeof(App).Assembly.GetManifestResourceStream("ClipForge.ico");
             if (stream != null) return new Icon(stream);
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
 
         try
         {
@@ -233,7 +277,7 @@ public partial class App : System.Windows.Application
                 if (exIcon != null) return exIcon;
             }
         }
-        catch { }
+        catch (Exception ignored) { Log.Ignored(ignored); }
 
         return SystemIcons.Application;
     }
